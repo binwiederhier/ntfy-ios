@@ -23,6 +23,7 @@ This document is to keep track of the feature parity between the iOS and Android
 | Share to topic                        | :x:                | :white_check_mark: | Not yet implemented                                                                                           |
 | Display names                         | :white_check_mark: | :white_check_mark: | Rename from the topic menu                                                                                    |
 | Max priority critical alerts (opt-in) | :white_check_mark: | :white_check_mark: | iOS: critical alerts, global toggle plus per-topic override. Android: "Keep alerting" (insistent)            |
+| Publisher-controlled critical alerts  | :white_check_mark: | :x:                | iOS only, `apple` options, see [Technical Limitations](TECHNICAL_LIMITATIONS.md#critical-alerts)              |
 
 [ios_filtering]: https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_developer_usernotifications_filtering
 [ntfy_ios_instant_notifications]: https://docs.ntfy.sh/config/#ios-instant-notifications
