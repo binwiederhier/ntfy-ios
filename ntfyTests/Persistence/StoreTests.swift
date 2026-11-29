@@ -72,14 +72,6 @@ struct StoreTests {
         #expect(store.findSubscriptionMatch(forPollRequestTopic: "nope") == nil)
     }
 
-    @Test func criticalAlertsPreferenceDefaultsOffAndPersists() {
-        #expect(!store.getCriticalAlertsEnabled())
-        store.saveCriticalAlertsEnabled(true)
-        #expect(store.getCriticalAlertsEnabled())
-        store.saveCriticalAlertsEnabled(false)
-        #expect(!store.getCriticalAlertsEnabled())
-    }
-
     @Test(arguments: [
         ("  Garage  ", "Garage"),
         (String(repeating: "a", count: 70), String(repeating: "a", count: 64)),

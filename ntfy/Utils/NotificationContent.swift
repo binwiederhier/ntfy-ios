@@ -36,35 +36,25 @@ extension UNMutableNotificationContent {
         // permissions. This is described in https://stackoverflow.com/a/44580916/1440785
         configureNotificationActions(message: message)
         
-        // Group by topic, and only elevate priority 5 alerts to critical when the user opted in
-        // and iOS has granted critical alert permission.
+        // Play a sound, and group by topic
+        self.sound = .default
         self.threadIdentifier = topicUrl(baseUrl: baseUrl, topic: message.topic)
         
         // Map priorities to interruption level (light up screen, ...) and relevance (order)
         switch message.priority {
         case 1:
-            self.sound = .default
             self.interruptionLevel = .passive
             self.relevanceScore = 0
         case 2:
-            self.sound = .default
             self.interruptionLevel = .passive
             self.relevanceScore = 0.25
         case 4:
-            self.sound = .default
             self.interruptionLevel = .timeSensitive
             self.relevanceScore = 0.75
         case 5:
-            if Store.shared.getCriticalAlertsEnabled() && Store.getCriticalAlertsAuthorized() {
-                self.sound = .defaultCritical
-                self.interruptionLevel = .critical
-            } else {
-                self.sound = .default
-                self.interruptionLevel = .timeSensitive
-            }
+            self.interruptionLevel = .timeSensitive
             self.relevanceScore = 1
         default:
-            self.sound = .default
             self.interruptionLevel = .active
             self.relevanceScore = 0.5
         }
