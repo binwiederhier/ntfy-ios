@@ -25,6 +25,8 @@ than restating them here. Specific to this repo:
 - Each test that touches Core Data creates its own `Store(inMemory: true)`. Tests that touch the store's main-queue
   context are `@MainActor`.
 - No real network in unit tests. Use `example.com` hosts in fixtures.
+- Adding a Core Data model version: add the previous current version to `ModelMigrationTests.shippedVersions`, so
+  stores from every earlier version are tested against the new one.
 
 ## Running
 

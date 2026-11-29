@@ -6,7 +6,8 @@ import Testing
 /// Existing users have stores written with older model versions. If one fails to load, Store only logs it and the
 /// app runs with no data, so every shipped version must migrate to the current one.
 struct ModelMigrationTests {
-    /// Every model version that has shipped to users. Add the previous current version here when adding a new one.
+    /// Every earlier model version a build may have written (released or from main). When adding a model version,
+    /// add the previous current one here.
     static let shippedVersions = ["Model", "Model 2"]
 
     /// Loaded once and stripped of their subclasses before any store uses them: a second model claiming Subscription
@@ -41,7 +42,7 @@ struct ModelMigrationTests {
     @Test(arguments: [
         ("Model", "customDisplayName"),
         ("Model", "criticalAlerts"),
-        ("Model 2", "criticalAlerts"),
+        ("Model 2", "criticalAlerts")
     ])
     func oldVersionLacksLaterAttribute(version: String, attribute: String) throws {
         let model = try #require(Self.oldVersions[version])

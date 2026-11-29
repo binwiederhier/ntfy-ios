@@ -422,17 +422,17 @@ class Store: ObservableObject {
     }
 
     /// The subscription's own setting wins. Without one (or for an unknown topic), the global toggle applies.
+    /// Called from the NSE's background thread, so all reads stay on the context queue.
     func criticalAlertsEnabled(baseUrl: String, topic: String) -> Bool {
-        let setting = context.performAndWait {
-            getSubscription(baseUrl: baseUrl, topic: topic)?.criticalAlertsSetting ?? .useGlobal
-        }
-        switch setting {
-        case .on:
-            return true
-        case .off:
-            return false
-        case .useGlobal:
-            return getCriticalAlertsEnabled()
+        context.performAndWait {
+            switch getSubscription(baseUrl: baseUrl, topic: topic)?.criticalAlertsSetting ?? .useGlobal {
+            case .on:
+                return true
+            case .off:
+                return false
+            case .useGlobal:
+                return getCriticalAlertsEnabled()
+            }
         }
     }
 

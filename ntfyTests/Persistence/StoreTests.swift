@@ -110,7 +110,7 @@ struct StoreTests {
         (false, .on, true),
         (true, .on, true),
         (false, .off, false),
-        (true, .off, false),
+        (true, .off, false)
     ])
     func criticalAlertsEnabledPrefersSubscriptionSetting(global: Bool, setting: CriticalAlertsSetting, want: Bool) {
         store.saveCriticalAlertsEnabled(global)

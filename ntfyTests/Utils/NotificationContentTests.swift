@@ -55,10 +55,11 @@ struct NotificationContentTests {
     @Test(arguments: [
         (false, CriticalAlertsSetting.on, true, UNNotificationInterruptionLevel.critical),
         (true, .off, true, .timeSensitive),
-        (false, .on, false, .timeSensitive),
+        (false, .on, false, .timeSensitive)
     ])
-    func subscriptionSettingOverridesGlobal(global: Bool, setting: CriticalAlertsSetting, authorized: Bool,
-                                           want: UNNotificationInterruptionLevel) {
+    func subscriptionSettingOverridesGlobal(
+        global: Bool, setting: CriticalAlertsSetting, authorized: Bool, want: UNNotificationInterruptionLevel
+    ) {
         let topic = "critical-\(UUID().uuidString.prefix(8))"
         let subscription = Store.shared.saveSubscription(baseUrl: "https://ntfy.sh", topic: topic)
         defer { Store.shared.delete(subscription: subscription) }
