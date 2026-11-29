@@ -24,6 +24,7 @@ struct NotificationListView: View {
     @State private var showCopiedConfirmation = false
     @State private var showingRenameSheet = false
     @State private var newDisplayName = ""
+    @State private var showingCriticalAlertsDenied = false
     
     private var subscriptionManager: SubscriptionManager {
         return SubscriptionManager(store: store)
@@ -74,6 +75,7 @@ struct NotificationListView: View {
                             self.newDisplayName = subscription.customDisplayName ?? ""
                             self.showingRenameSheet = true
                         }
+                        criticalAlertsMenu
                         Button("Send test notification") {
                             self.sendTestNotification()
                         }
@@ -200,6 +202,14 @@ struct NotificationListView: View {
                 }
             }
         }
+        .alert("Enable Critical Alerts", isPresented: $showingCriticalAlertsDenied) {
+            Button("Open Notification Settings") {
+                delegate.openNotificationSettings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Critical alerts were not allowed. You can enable them in the iOS notification settings for ntfy.")
+        }
         .onDisappear {
             if delegate.selectedBaseUrl == subscription.urlString() {
                 delegate.selectedBaseUrl = nil
@@ -207,6 +217,34 @@ struct NotificationListView: View {
         }
     }
     
+    private var criticalAlertsMenu: some View {
+        Menu("Critical alerts") {
+            Picker("Critical alerts", selection: Binding(
+                get: { subscription.criticalAlertsSetting },
+                set: setCriticalAlerts
+            )) {
+                Text("Use global (\(store.getCriticalAlertsEnabled() ? "On" : "Off"))")
+                    .tag(CriticalAlertsSetting.useGlobal)
+                Text("On").tag(CriticalAlertsSetting.on)
+                Text("Off").tag(CriticalAlertsSetting.off)
+            }
+        }
+    }
+
+    private func setCriticalAlerts(_ setting: CriticalAlertsSetting) {
+        guard setting == .on else {
+            store.updateSubscription(subscription: subscription, criticalAlerts: setting)
+            return
+        }
+        delegate.requestCriticalAlertsAuthorization { isAuthorized in
+            if isAuthorized {
+                store.updateSubscription(subscription: subscription, criticalAlerts: .on)
+            } else {
+                showingCriticalAlertsDenied = true
+            }
+        }
+    }
+
     @ViewBuilder
     private var notificationRows: some View {
         ForEach(notificationsModel.notifications, id: \.self) { notification in

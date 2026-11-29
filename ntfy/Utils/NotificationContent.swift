@@ -37,7 +37,7 @@ extension UNMutableNotificationContent {
         configureNotificationActions(message: message)
         
         // Group by topic, and only elevate priority 5 alerts to critical when the user opted in
-        // and iOS has granted critical alert permission.
+        // (for this topic, or globally) and iOS has granted critical alert permission.
         self.threadIdentifier = topicUrl(baseUrl: baseUrl, topic: message.topic)
         
         // Map priorities to interruption level (light up screen, ...) and relevance (order)
@@ -55,7 +55,7 @@ extension UNMutableNotificationContent {
             self.interruptionLevel = .timeSensitive
             self.relevanceScore = 0.75
         case 5:
-            if Store.shared.getCriticalAlertsEnabled() && Store.getCriticalAlertsAuthorized() {
+            if Store.shared.criticalAlertsEnabled(baseUrl: baseUrl, topic: message.topic) && Store.getCriticalAlertsAuthorized() {
                 self.sound = .defaultCritical
                 self.interruptionLevel = .critical
             } else {

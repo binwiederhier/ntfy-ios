@@ -103,4 +103,35 @@ struct StoreTests {
         #expect(fetched.customDisplayName == "Garage door")
         #expect(!store.context.hasChanges)
     }
+
+    @Test(arguments: [
+        (false, CriticalAlertsSetting.useGlobal, false),
+        (true, .useGlobal, true),
+        (false, .on, true),
+        (true, .on, true),
+        (false, .off, false),
+        (true, .off, false),
+    ])
+    func criticalAlertsEnabledPrefersSubscriptionSetting(global: Bool, setting: CriticalAlertsSetting, want: Bool) {
+        store.saveCriticalAlertsEnabled(global)
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.updateSubscription(subscription: subscription, criticalAlerts: setting)
+        #expect(store.criticalAlertsEnabled(baseUrl: "https://example.com/", topic: "alerts") == want)
+    }
+
+    @Test(arguments: [false, true])
+    func criticalAlertsEnabledForUnknownTopicFollowsGlobal(global: Bool) {
+        store.saveCriticalAlertsEnabled(global)
+        #expect(store.criticalAlertsEnabled(baseUrl: "https://example.com", topic: "missing") == global)
+    }
+
+    @Test func updateSubscriptionPersistsCriticalAlerts() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.updateSubscription(subscription: subscription, criticalAlerts: .off)
+        store.context.refreshAllObjects()
+
+        let fetched = try #require(store.getSubscription(baseUrl: "https://example.com", topic: "alerts"))
+        #expect(fetched.criticalAlertsSetting == .off)
+        #expect(!store.context.hasChanges)
+    }
 }
