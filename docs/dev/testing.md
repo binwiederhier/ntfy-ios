@@ -19,7 +19,8 @@ between components.
 We use [Swift Testing](https://developer.apple.com/documentation/testing) and follow its documented idioms rather
 than restating them here. Specific to this repo:
 
-- Tests live in `ntfyTests/`, one file per type under test (`StoreTests.swift` for `Store`).
+- Tests mirror the source tree, one file per source file: `ntfy/Persistence/Store.swift` is tested in
+  `ntfyTests/Persistence/StoreTests.swift`.
 - Inputs that vary are parameterized with `@Test(arguments:)` instead of a test per case.
 - Each test that touches Core Data creates its own `Store(inMemory: true)`. Tests that touch the store's main-queue
   context are `@MainActor`.
