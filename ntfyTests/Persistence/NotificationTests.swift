@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ntfy
 
-struct MessageTests {
+struct NotificationTests {
     /// Mirrors the string-only payload the ntfy server sends through Firebase (see server_firebase.go).
     private func payload(_ overrides: [String: String] = [:]) -> [AnyHashable: Any] {
         var userInfo: [String: String] = [
