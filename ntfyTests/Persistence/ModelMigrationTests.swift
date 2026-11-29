@@ -6,18 +6,26 @@ import Testing
 /// Existing users have stores written with older model versions. If one fails to load, Store only logs it and the
 /// app runs with no data, so every shipped version must migrate to the current one.
 struct ModelMigrationTests {
-    /// Loaded once and stripped of its subclasses before any store uses it: a second model claiming Subscription etc.
-    /// would confuse Store's entity lookups. The current version is always Store.model, never a second load.
-    private static let firstVersion: NSManagedObjectModel? = {
-        guard let url = Bundle(for: Store.self).url(forResource: Store.modelName, withExtension: "momd")?
-            .appendingPathComponent("Model.mom"),
-              let model = NSManagedObjectModel(contentsOf: url) else {
-            return nil
+    /// Every earlier model version a build may have written (released or from main). When adding a model version,
+    /// add the previous current one here.
+    static let shippedVersions = ["Model", "Model 2"]
+
+    /// Loaded once and stripped of their subclasses before any store uses them: a second model claiming Subscription
+    /// etc. would confuse Store's entity lookups. The current version is always Store.model, never a second load.
+    private static let oldVersions: [String: NSManagedObjectModel] = {
+        var models: [String: NSManagedObjectModel] = [:]
+        for name in shippedVersions {
+            guard let url = Bundle(for: Store.self).url(forResource: Store.modelName, withExtension: "momd")?
+                .appendingPathComponent("\(name).mom"),
+                  let model = NSManagedObjectModel(contentsOf: url) else {
+                continue
+            }
+            for entity in model.entities {
+                entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
+            }
+            models[name] = model
         }
-        for entity in model.entities {
-            entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
-        }
-        return model
+        return models
     }()
 
     private func openStore(at url: URL, model: NSManagedObjectModel) throws -> NSPersistentContainer {
@@ -31,19 +39,26 @@ struct ModelMigrationTests {
         return container
     }
 
-    @Test func firstVersionHasNoDisplayName() throws {
-        let first = try #require(Self.firstVersion)
-        #expect(first.entitiesByName["Subscription"]?.attributesByName["customDisplayName"] == nil)
+    @Test(arguments: [
+        ("Model", "customDisplayName"),
+        ("Model", "criticalAlerts"),
+        ("Model 2", "criticalAlerts")
+    ])
+    func oldVersionLacksLaterAttribute(version: String, attribute: String) throws {
+        let model = try #require(Self.oldVersions[version])
+        #expect(model.entitiesByName["Subscription"]?.attributesByName[attribute] == nil)
     }
 
-    @Test func currentVersionHasDisplayName() {
-        #expect(Store.model.entitiesByName["Subscription"]?.attributesByName["customDisplayName"] != nil)
+    @Test(arguments: ["customDisplayName", "criticalAlerts"])
+    func currentVersionHasAttribute(attribute: String) {
+        #expect(Store.model.entitiesByName["Subscription"]?.attributesByName[attribute] != nil)
     }
 
     /// Runs the same inferred (lightweight) migration the app relies on, with the source model passed in explicitly.
     /// Automatic migration would load Model.mom from the bundle, briefly confusing entity lookups in parallel tests.
-    @Test func storeFromFirstVersionMigratesToCurrent() throws {
-        let first = try #require(Self.firstVersion)
+    @Test(arguments: shippedVersions)
+    func storeFromShippedVersionMigratesToCurrent(version: String) throws {
+        let first = try #require(Self.oldVersions[version])
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -70,5 +85,6 @@ struct ModelMigrationTests {
         #expect(rows.count == 1)
         #expect(rows.first?.value(forKey: "topic") as? String == "garage")
         #expect(rows.first?.value(forKey: "customDisplayName") == nil)
+        #expect(rows.first?.value(forKey: "criticalAlerts") as? Int16 == CriticalAlertsSetting.useGlobal.rawValue)
     }
 }

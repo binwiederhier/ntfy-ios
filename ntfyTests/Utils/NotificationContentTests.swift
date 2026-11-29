@@ -8,8 +8,9 @@ import UserNotifications
 @MainActor
 @Suite(.serialized)
 struct NotificationContentTests {
-    private func content(priority: Int16?, title: String? = "Title", tags: [String]? = nil) -> UNMutableNotificationContent {
-        let message = Message(id: "id1", time: 1, event: "message", topic: "alerts",
+    private func content(priority: Int16?, title: String? = "Title", tags: [String]? = nil,
+                         topic: String = "alerts") -> UNMutableNotificationContent {
+        let message = Message(id: "id1", time: 1, event: "message", topic: topic,
                               message: "Body", title: title, priority: priority, tags: tags)
         let content = UNMutableNotificationContent()
         content.modify(message: message, baseUrl: "https://ntfy.sh")
@@ -47,6 +48,25 @@ struct NotificationContentTests {
         withCriticalAlerts(enabled: enabled, authorized: authorized) {
             let level = content(priority: 5).interruptionLevel
             #expect(level == (enabled && authorized ? .critical : .timeSensitive))
+        }
+    }
+
+    /// A per-subscription setting overrides the global toggle, but never the iOS permission.
+    @Test(arguments: [
+        (false, CriticalAlertsSetting.on, true, UNNotificationInterruptionLevel.critical),
+        (true, .off, true, .timeSensitive),
+        (false, .on, false, .timeSensitive)
+    ])
+    func subscriptionSettingOverridesGlobal(
+        global: Bool, setting: CriticalAlertsSetting, authorized: Bool, want: UNNotificationInterruptionLevel
+    ) {
+        let topic = "critical-\(UUID().uuidString.prefix(8))"
+        let subscription = Store.shared.saveSubscription(baseUrl: "https://ntfy.sh", topic: topic)
+        defer { Store.shared.delete(subscription: subscription) }
+        Store.shared.updateSubscription(subscription: subscription, criticalAlerts: setting)
+
+        withCriticalAlerts(enabled: global, authorized: authorized) {
+            #expect(content(priority: 5, topic: topic).interruptionLevel == want)
         }
     }
 

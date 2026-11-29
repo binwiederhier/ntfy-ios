@@ -148,6 +148,18 @@ class Store: ObservableObject {
         }
     }
 
+    func updateSubscription(subscription: Subscription, criticalAlerts: CriticalAlertsSetting) {
+        context.performAndWait {
+            do {
+                subscription.criticalAlerts = criticalAlerts.rawValue
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot save critical alerts setting", error)
+                rollbackAndRefresh()
+            }
+        }
+    }
+
     func completeAttachmentDownload(notificationID: String, localPath: String, resolvedType: String?, resolvedSize: Int64) {
         context.performAndWait {
             let request = Notification.fetchRequest()
@@ -406,6 +418,21 @@ class Store: ObservableObject {
         } catch let error {
             Log.w(Store.tag, "Cannot store critical alerts preference", error)
             rollbackAndRefresh()
+        }
+    }
+
+    /// The subscription's own setting wins. Without one (or for an unknown topic), the global toggle applies.
+    /// Called from the NSE's background thread, so all reads stay on the context queue.
+    func criticalAlertsEnabled(baseUrl: String, topic: String) -> Bool {
+        context.performAndWait {
+            switch getSubscription(baseUrl: baseUrl, topic: topic)?.criticalAlertsSetting ?? .useGlobal {
+            case .on:
+                return true
+            case .off:
+                return false
+            case .useGlobal:
+                return getCriticalAlertsEnabled()
+            }
         }
     }
 
