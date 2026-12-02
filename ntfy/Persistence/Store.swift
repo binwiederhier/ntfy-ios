@@ -25,6 +25,7 @@ class Store: ObservableObject {
     static let modelName = "ntfy" // Must match .xdatamodeld folder
     static let prefKeyDefaultBaseUrl = "defaultBaseUrl"
     static let prefKeyAttachmentAutoDownloadMaxSize = "attachmentAutoDownloadMaxSize"
+    static let prefKeyCriticalAlertsEnabled = "criticalAlertsEnabled"
     static let autoDownloadNever = Constants.autoDownloadNever
     static let autoDownloadAlways = Constants.autoDownloadAlways
     static let autoDownload100KB = Constants.autoDownload100KB
@@ -33,6 +34,17 @@ class Store: ObservableObject {
     static let autoDownload5MB = Constants.autoDownload5MB
     static let autoDownload10MB = Constants.autoDownload10MB
     static let autoDownload50MB = Constants.autoDownload50MB
+    private static let sharedDefaults = UserDefaults(suiteName: Store.appGroup)!
+    private static let sharedDefaultsKeyCriticalAlertsAuthorized = "criticalAlertsAuthorized"
+    // Loaded once and shared, so multiple stores (e.g. in-memory ones for previews and tests)
+    // don't register duplicate entity descriptions for the same managed object subclasses.
+    static let model: NSManagedObjectModel = {
+        guard let url = Bundle.main.url(forResource: Store.modelName, withExtension: "momd"),
+              let model = NSManagedObjectModel(contentsOf: url) else {
+            fatalError("Cannot load Core Data model \(Store.modelName)")
+        }
+        return model
+    }()
     private let container: NSPersistentContainer
     var context: NSManagedObjectContext {
         return container.viewContext
@@ -49,7 +61,7 @@ class Store: ObservableObject {
         description.shouldInferMappingModelAutomatically = true
 
         // Set up container and observe changes from app extension
-        container = NSPersistentContainer(name: Store.modelName)
+        container = NSPersistentContainer(name: Store.modelName, managedObjectModel: Store.model)
         container.persistentStoreDescriptions = [description]
         container.loadPersistentStores { description, error in
             if let error = error {
@@ -100,14 +112,15 @@ class Store: ObservableObject {
     // MARK: Subscriptions
     
     func saveSubscription(baseUrl: String, topic: String) -> Subscription {
-        let subscription = Subscription(context: context)
-        subscription.baseUrl = normalizeBaseUrl(baseUrl)
-        subscription.topic = topic
-        DispatchQueue.main.sync {
+        // Callers may be on a background queue. Only touch the returned object on the main queue.
+        context.performAndWait {
+            let subscription = Subscription(context: context)
+            subscription.baseUrl = normalizeBaseUrl(baseUrl)
+            subscription.topic = topic
             Log.d(Store.tag, "Storing subscription baseUrl=\(subscription.baseUrl ?? "?"), topic=\(topic)")
             try? context.save()
+            return subscription
         }
-        return subscription
     }
     
     func getSubscription(baseUrl: String, topic: String) -> Subscription? {
@@ -116,6 +129,35 @@ class Store: ObservableObject {
     
     func getSubscriptions() -> [Subscription]? {
         return try? context.fetch(Subscription.fetchRequest())
+    }
+
+    func updateSubscription(subscription: Subscription, displayName: String?) {
+        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        context.performAndWait {
+            do {
+                if let trimmed = trimmed, !trimmed.isEmpty {
+                    subscription.customDisplayName = String(trimmed.prefix(64))
+                } else {
+                    subscription.customDisplayName = nil
+                }
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot save display name", error)
+                rollbackAndRefresh()
+            }
+        }
+    }
+
+    func updateSubscription(subscription: Subscription, criticalAlerts: CriticalAlertsSetting) {
+        context.performAndWait {
+            do {
+                subscription.criticalAlerts = criticalAlerts.rawValue
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot save critical alerts setting", error)
+                rollbackAndRefresh()
+            }
+        }
     }
 
     func completeAttachmentDownload(notificationID: String, localPath: String, resolvedType: String?, resolvedSize: Int64) {
@@ -233,15 +275,18 @@ class Store: ObservableObject {
     // MARK: Users
     
     func saveUser(baseUrl: String, username: String, password: String) {
-        do {
-            let user = getUser(baseUrl: baseUrl) ?? User(context: context)
-            user.baseUrl = normalizeBaseUrl(baseUrl)
-            user.username = username
-            user.password = password
-            try context.save()
-        } catch let error {
-            Log.w(Store.tag, "Cannot store user", error)
-            rollbackAndRefresh()
+        // Called from a background queue when subscribing with a login.
+        context.performAndWait {
+            do {
+                let user = getUser(baseUrl: baseUrl) ?? User(context: context)
+                user.baseUrl = normalizeBaseUrl(baseUrl)
+                user.username = username
+                user.password = password
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot store user", error)
+                rollbackAndRefresh()
+            }
         }
     }
     
@@ -358,6 +403,45 @@ class Store: ObservableObject {
             Log.w(Store.tag, "Cannot store attachment auto-download preference", error)
             rollbackAndRefresh()
         }
+    }
+
+    func getCriticalAlertsEnabled() -> Bool {
+        getPreference(key: Store.prefKeyCriticalAlertsEnabled)?.value == "true"
+    }
+
+    func saveCriticalAlertsEnabled(_ enabled: Bool) {
+        do {
+            let pref = getPreference(key: Store.prefKeyCriticalAlertsEnabled) ?? Preference(context: context)
+            pref.key = Store.prefKeyCriticalAlertsEnabled
+            pref.value = String(enabled)
+            try context.save()
+        } catch let error {
+            Log.w(Store.tag, "Cannot store critical alerts preference", error)
+            rollbackAndRefresh()
+        }
+    }
+
+    /// The subscription's own setting wins. Without one (or for an unknown topic), the global toggle applies.
+    /// Called from the NSE's background thread, so all reads stay on the context queue.
+    func criticalAlertsEnabled(baseUrl: String, topic: String) -> Bool {
+        context.performAndWait {
+            switch getSubscription(baseUrl: baseUrl, topic: topic)?.criticalAlertsSetting ?? .useGlobal {
+            case .on:
+                return true
+            case .off:
+                return false
+            case .useGlobal:
+                return getCriticalAlertsEnabled()
+            }
+        }
+    }
+
+    static func getCriticalAlertsAuthorized() -> Bool {
+        sharedDefaults.bool(forKey: sharedDefaultsKeyCriticalAlertsAuthorized)
+    }
+
+    static func saveCriticalAlertsAuthorized(_ enabled: Bool) {
+        sharedDefaults.set(enabled, forKey: sharedDefaultsKeyCriticalAlertsAuthorized)
     }
 
     func shouldAutoDownloadAttachment(_ attachment: MessageAttachment) -> Bool {

@@ -4,6 +4,7 @@ import StoreKit
 
 struct SettingsView: View {
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var delegate: AppDelegate
     @State private var userDialog: UserDialog?
     
     var body: some View {
@@ -16,9 +17,16 @@ struct SettingsView: View {
                     DefaultServerView()
                 }
                 Section(
-                    header: Text("Notifications")
+                    header: Text("Notifications"),
+                    footer: Text("Automatically download attachments up to the selected size. Attachments larger than this limit must be downloaded manually.")
                 ) {
                     AttachmentAutoDownloadView()
+                }
+                Section(
+                    footer: Text("Max priority notifications break through to grab your attention, appearing on the lock screen and playing a sound "
+                        + "even when focus mode is on or your device is muted. Override this per topic from the topic's menu.")
+                ) {
+                    CriticalAlertsSettingView()
                 }
                 Section(
                     header: Text("Users"),
@@ -57,7 +65,6 @@ struct SettingsView: View {
         .navigationViewStyle(StackNavigationViewStyle())
     }
 }
-
 
 struct SettingsView_Previews: PreviewProvider {
     static var previews: some View {

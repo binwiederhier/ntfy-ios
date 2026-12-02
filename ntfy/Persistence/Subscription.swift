@@ -1,11 +1,26 @@
 import Foundation
 
+/// Per-subscription override of the global critical alerts setting. Raw values match Android's
+/// INSISTENT_MAX_PRIORITY_* constants and are stored in Subscription.criticalAlerts.
+enum CriticalAlertsSetting: Int16 {
+    case useGlobal = -1
+    case off = 0
+    case on = 1
+}
+
 extension Subscription {
+    var criticalAlertsSetting: CriticalAlertsSetting {
+        CriticalAlertsSetting(rawValue: criticalAlerts) ?? .useGlobal
+    }
+
     func urlString() -> String {
         return topicUrl(baseUrl: baseUrl ?? "?", topic: topic ?? "?")
     }
     
     func displayName() -> String {
+        if let customDisplayName = customDisplayName, !customDisplayName.isEmpty {
+            return customDisplayName
+        }
         return topicShortUrl(baseUrl: baseUrl ?? "?", topic: topic ?? "?")
     }
     
