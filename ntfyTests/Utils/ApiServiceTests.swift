@@ -53,4 +53,15 @@ struct ApiServiceTests {
             #expect(request.value(forHTTPHeaderField: "X-Good") == "ok")
         }
     }
+
+    @Test func theNtfyUserWinsOverACustomAuthorizationHeader() {
+        TemporaryServerConfigStore.with { store in
+            store.saveHeaders(baseUrl: "https://ntfy.example.com", headers: ["Authorization": "Bearer custom"])
+            let api = ApiService(serverConfigStore: store)
+            let url = URL(string: "https://ntfy.example.com/alerts")!
+            #expect(api.newRequest(url: url, user: nil).value(forHTTPHeaderField: "Authorization") == "Bearer custom")
+            let withUser = api.newRequest(url: url, user: BasicUser(username: "phil", password: "secret"))
+            #expect(withUser.value(forHTTPHeaderField: "Authorization") == "Basic cGhpbDpzZWNyZXQ=")
+        }
+    }
 }

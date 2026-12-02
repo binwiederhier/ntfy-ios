@@ -79,4 +79,37 @@ struct ServerConfigStoreTests {
         #expect(ServerConfigStore.baseUrl(for: URL(string: "https://example.com/ntfy/sub/alerts")!, among: servers) == "https://example.com/ntfy/sub")
         #expect(ServerConfigStore.baseUrl(for: URL(string: "https://example.com/alerts")!, among: servers) == "https://example.com")
     }
+
+    @Test(arguments: [
+        ("https://ntfy.example.com", "https://ntfy.example.com", true),
+        ("https://ntfy.example.com", "https://ntfy.example.com:443", true),
+        ("https://ntfy.example.com:443", "https://NTFY.example.com/", true),
+        ("https://example.com", "https://example.com/ntfy", true),
+        ("https://example.com/ntfy", "https://example.com", true),
+        ("https://ntfy.example.com", "https://other.example.com", false),
+        ("https://ntfy.example.com", "http://ntfy.example.com", false),
+        ("https://ntfy.example.com", "https://ntfy.example.com:8443", false),
+        ("https://example.com/ntfy", "https://example.com/ntfy-other", false)
+    ])
+    func headersReachTheUsersWhoseRequestsCarryThem(headerBaseUrl: String, userBaseUrl: String, reaches: Bool) {
+        #expect(ServerConfigStore.headers(of: headerBaseUrl, reachUserOf: userBaseUrl, among: [headerBaseUrl]) == reaches)
+    }
+
+    @Test func moreSpecificHeadersKeepOthersFromAUser() {
+        let servers = ["https://example.com", "https://example.com/ntfy"]
+        #expect(!ServerConfigStore.headers(of: "https://example.com", reachUserOf: "https://example.com/ntfy", among: servers))
+        #expect(ServerConfigStore.headers(of: "https://example.com/ntfy", reachUserOf: "https://example.com/ntfy", among: servers))
+        // Headers being added are not saved yet, so they count without being in the list.
+        #expect(ServerConfigStore.headers(of: "https://example.com/ntfy", reachUserOf: "https://example.com:443/ntfy", among: ["https://example.com"]))
+    }
+
+    @Test func savedHeadersAreFoundForAUser() {
+        TemporaryServerConfigStore.with { store in
+            store.saveHeaders(baseUrl: "https://example.com:443", headers: ["Authorization": "Bearer x"])
+            store.saveHeaders(baseUrl: "https://example.com/ntfy/alerts", headers: ["X-Token": "a"])
+            store.saveHeaders(baseUrl: "https://other.example.com", headers: ["X-Token": "b"])
+            #expect(store.headerBaseUrls(reachingUserOf: "https://example.com/ntfy")
+                    == ["https://example.com/ntfy/alerts", "https://example.com:443"])
+        }
+    }
 }

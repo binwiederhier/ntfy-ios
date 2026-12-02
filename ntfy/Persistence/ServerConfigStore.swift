@@ -95,6 +95,31 @@ class ServerConfigStore {
         ServerConfigStore.baseUrl(for: url, among: allConfiguredBaseUrls())
     }
 
+    /// The servers whose headers requests made as the ntfy user saved for `userBaseUrl` can carry.
+    func headerBaseUrls(reachingUserOf userBaseUrl: String) -> [String] {
+        let baseUrls = allConfiguredBaseUrls()
+        return baseUrls.filter { ServerConfigStore.headers(of: $0, reachUserOf: userBaseUrl, among: baseUrls) }
+    }
+
+    /// Whether requests made as the ntfy user saved for `userBaseUrl` can carry the headers saved
+    /// for `headerBaseUrl`, matched the way requests match them, so `https://example.com:443` and
+    /// `https://example.com` are the same server. The user is sent to its server and every topic
+    /// below it. The headers reach it when they are the most specific headers for the user's
+    /// server among `headerBaseUrls`, or when they are saved for a path below the user's server,
+    /// which some of the user's topics then use.
+    static func headers(of headerBaseUrl: String, reachUserOf userBaseUrl: String, among headerBaseUrls: [String]) -> Bool {
+        guard let headers = ServerAddress(baseUrl: headerBaseUrl),
+              let user = ServerAddress(baseUrl: userBaseUrl),
+              let userUrl = URL(string: normalizeBaseUrl(userBaseUrl)) else {
+            return false
+        }
+        if headers.contains(user) {
+            let mostSpecific = baseUrl(for: userUrl, among: headerBaseUrls + [headerBaseUrl])
+            return mostSpecific.flatMap { ServerAddress(baseUrl: $0) } == headers
+        }
+        return user.contains(headers)
+    }
+
     /// A request belongs to a server when scheme, host and port match, with default ports
     /// filled in, and its path is the server's path or below it. Comparing whole addresses this
     /// way finds servers hosted under a subpath (`https://example.com/ntfy`) and servers saved
@@ -131,7 +156,7 @@ class ServerConfigStore {
 
 /// Scheme, lowercased host, port (the scheme's default when absent) and path without a
 /// trailing slash.
-private struct ServerAddress {
+private struct ServerAddress: Equatable {
     let scheme: String
     let host: String
     let port: Int

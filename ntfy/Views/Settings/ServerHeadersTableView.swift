@@ -171,7 +171,13 @@ struct ServerHeadersTableView: View {
     }
 
     private var headerValidation: CustomHeaders.Validation {
-        CustomHeaders.validate(headerItems.map { (key: $0.key, value: $0.value) })
+        // Any user whose requests would pick up these headers, matched the way requests match them.
+        let targetUrl = editingBaseUrl ?? normalizedBaseUrl
+        let headerBaseUrls = ServerConfigStore.shared.allConfiguredBaseUrls()
+        let serverHasUser = Store.shared.getUserBaseUrls().contains { userBaseUrl in
+            ServerConfigStore.headers(of: targetUrl, reachUserOf: userBaseUrl, among: headerBaseUrls)
+        }
+        return CustomHeaders.validate(headerItems.map { (key: $0.key, value: $0.value) }, serverHasUser: serverHasUser)
     }
 
     @ViewBuilder

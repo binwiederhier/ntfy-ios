@@ -73,4 +73,14 @@ struct CustomHeadersTests {
     func editorRowsAreValidated(rows: [(String, String)], expected: CustomHeaders.Validation) {
         #expect(CustomHeaders.validate(rows.map { (key: $0.0, value: $0.1) }) == expected)
     }
+
+    @Test func aServerWithAUserCannotHaveAnAuthorizationHeader() {
+        let rows = [(key: "authorization", value: "Bearer tk_abc")]
+        #expect(CustomHeaders.validate(rows, serverHasUser: true) == .invalid(
+            "This server has a user, which is sent as the Authorization header. Remove the user to set your own Authorization header."
+        ))
+        #expect(CustomHeaders.validate(rows, serverHasUser: false) == .valid)
+        #expect(CustomHeaders.hasAuthorization(["AUTHORIZATION": "Bearer tk_abc"]))
+        #expect(!CustomHeaders.hasAuthorization(["X-Authorization": "x"]))
+    }
 }

@@ -47,6 +47,12 @@ enum CustomHeaders {
         return isValidKey(key) && !isReservedKey(key) && isValidValue(value)
     }
 
+    /// The ntfy user is sent as an Authorization header, so a server has either a user or a
+    /// custom Authorization header, never both. The ntfy Android app has the same rule.
+    static func hasAuthorization(_ headers: [String: String]) -> Bool {
+        return headers.keys.contains { $0.caseInsensitiveCompare("Authorization") == .orderedSame }
+    }
+
     enum Validation: Equatable {
         case valid
         /// Something is missing; nothing to tell the user, the Save button stays disabled.
@@ -56,7 +62,7 @@ enum CustomHeaders {
 
     /// Validates the rows of the header editor, ignoring rows left completely empty. Spaces and
     /// tabs around a name or value are not part of it (RFC 9110 section 5.5), so they are trimmed.
-    static func validate(_ rows: [(key: String, value: String)]) -> Validation {
+    static func validate(_ rows: [(key: String, value: String)], serverHasUser: Bool = false) -> Validation {
         var seen: Set<String> = []
         var incomplete = false
         for row in rows {
@@ -70,6 +76,10 @@ enum CustomHeaders {
             }
             if isReservedKey(key) {
                 return .invalid("\(key) is set by the app or the connection and cannot be changed")
+            }
+            if serverHasUser && key.caseInsensitiveCompare("Authorization") == .orderedSame {
+                return .invalid("This server has a user, which is sent as the Authorization header. "
+                                + "Remove the user to set your own Authorization header.")
             }
             if !key.isEmpty && !seen.insert(key.lowercased()).inserted {
                 return .invalid("A header with this name already exists for this server")
