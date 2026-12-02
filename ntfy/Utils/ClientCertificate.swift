@@ -51,7 +51,21 @@ extension ClientCertificate {
         )
     }
 
+    /// The identity, plus any other certificates in the file, so a certificate issued by an
+    /// intermediate CA reaches servers that only know the root. Never stored in the system's
+    /// credential storage: it is imported again on every challenge, so a deleted or replaced
+    /// certificate takes effect on the next connection.
+    func credential() throws -> URLCredential {
+        let (identity, chain) = try ClientCertificate.importIdentityAndChain(pkcs12: pkcs12, passphrase: passphrase)
+        return URLCredential(identity: identity, certificates: chain.isEmpty ? nil : chain, persistence: .none)
+    }
+
     static func importIdentity(pkcs12: Data, passphrase: String) throws -> SecIdentity {
+        try importIdentityAndChain(pkcs12: pkcs12, passphrase: passphrase).identity
+    }
+
+    /// The chain excludes the identity's own certificate, which URLCredential sends anyway.
+    private static func importIdentityAndChain(pkcs12: Data, passphrase: String) throws -> (identity: SecIdentity, chain: [SecCertificate]) {
         var items: CFArray?
         let options = [kSecImportExportPassphrase as String: passphrase] as CFDictionary
         let status = SecPKCS12Import(pkcs12 as CFData, options, &items)
@@ -71,7 +85,61 @@ extension ClientCertificate {
             throw ClientCertificateError.noIdentity
         }
         // A CF type: the conditional cast always succeeds, so it cannot be written as `as?`.
-        return identity as! SecIdentity // swiftlint:disable:this force_cast
+        let secIdentity = identity as! SecIdentity // swiftlint:disable:this force_cast
+        var leaf: SecCertificate?
+        SecIdentityCopyCertificate(secIdentity, &leaf)
+        let leafData = leaf.map { SecCertificateCopyData($0) as Data }
+        let chain = (entry[kSecImportItemCertChain as String] as? [SecCertificate] ?? [])
+            .filter { SecCertificateCopyData($0) as Data != leafData }
+        return (secIdentity, chain)
+    }
+}
+
+/// Answers a server's request for a TLS client certificate with the certificate configured for
+/// that server, on every session ApiService creates. Every other challenge, server trust
+/// included, gets the system's default handling, so this never weakens certificate checks.
+final class ClientCertificateChallengeHandler: NSObject, URLSessionTaskDelegate {
+    static let shared = ClientCertificateChallengeHandler(store: .shared)
+    private static let tag = "ClientCertificate"
+    private let store: ServerConfigStore
+
+    init(store: ServerConfigStore) {
+        self.store = store
+    }
+
+    /// Client certificate challenges belong to the connection, but URLSession hands them to this
+    /// task-level method when the session-level one is not implemented, and here the request URL
+    /// is known, which is what certificates are matched by.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handle(challenge, requestUrl: task.currentRequest?.url ?? task.originalRequest?.url, completionHandler: completionHandler)
+    }
+
+    func handle(
+        _ challenge: URLAuthenticationChallenge,
+        requestUrl: URL?,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard
+            challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodClientCertificate,
+            let requestUrl,
+            let certificate = store.clientCertificate(for: requestUrl)
+        else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        do {
+            completionHandler(.useCredential, try certificate.credential())
+        } catch {
+            // As in the Android app, carry on without one; a server that requires a certificate
+            // then refuses the handshake, which surfaces as an ordinary connection error.
+            Log.e(ClientCertificateChallengeHandler.tag, "Cannot use the client certificate for \(requestUrl.host ?? "?")", error)
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }
 
