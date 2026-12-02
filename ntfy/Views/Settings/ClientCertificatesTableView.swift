@@ -98,6 +98,30 @@ private func clientCertificateSummary(_ entry: ClientCertificateEntry) -> String
     return "Client certificate, issued by \(issuer), expires \(expires), used for connections to \(server)"
 }
 
+/// The add sheet's fields that do not depend on a view, kept apart so tests can check them.
+struct ClientCertificateEditorFields: Equatable {
+    var baseUrl = ""
+    var password = ""
+    var pickedFileName: String?
+    var pkcs12: Data?
+    var errorMessage: String?
+
+    /// A file that was read replaces the previous one. One that was not also clears the previous
+    /// one, so Next cannot go on with a file other than the one the message is about.
+    mutating func showRead(name: String?, contents: Result<Data, CertificateFileError>) {
+        switch contents {
+        case .success(let data):
+            pickedFileName = name
+            pkcs12 = data
+            errorMessage = nil
+        case .failure(let error):
+            pickedFileName = nil
+            pkcs12 = nil
+            errorMessage = error.message(fileName: name)
+        }
+    }
+}
+
 /// Adding takes two steps, as in the Android app: choose the file and enter its password, then
 /// review the certificate before saving it. An existing certificate can be viewed or deleted.
 struct ClientCertificateEditorView: View {
@@ -210,21 +234,16 @@ struct ClientCertificateEditorView: View {
     }
 
     private func readPickedFile(_ result: Result<URL, Error>) {
-        errorMessage = nil
-        do {
-            let url = try result.get()
-            // A file picked from outside the app's sandbox is readable only inside this scope.
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer {
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            pkcs12 = try Data(contentsOf: url)
-            pickedFileName = url.lastPathComponent
-        } catch {
-            errorMessage = "Invalid certificate file"
+        var fields = ClientCertificateEditorFields()
+        switch result {
+        case .success(let url):
+            fields.showRead(name: url.lastPathComponent, contents: CertificateFile.contents(of: url))
+        case .failure:
+            fields.showRead(name: nil, contents: .failure(.unreadable))
         }
+        pickedFileName = fields.pickedFileName
+        pkcs12 = fields.pkcs12
+        errorMessage = fields.errorMessage
     }
 
     private func load() {

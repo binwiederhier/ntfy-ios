@@ -19,6 +19,7 @@
 		04D9D1A4EA9401EAF5CC8AEF /* ClientCertificatesTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74A12153C95D3E2ADD86D54E /* ClientCertificatesTableView.swift */; };
 		2939B21F2F8F293C00A52946 /* CustomHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21E2F8F293C00A52946 /* CustomHeaders.swift */; };
 		7C8976FB02EE0AA684D8B894 /* ClientCertificate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */; };
+		901BFD021D4E1E177538ED65 /* CertificateFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39E2645C401B64086F5412E /* CertificateFile.swift */; };
 		2939B2202F8F293C00A52946 /* CustomHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21E2F8F293C00A52946 /* CustomHeaders.swift */; };
 		71BA635421BDC982EFE6ECED /* ClientCertificate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */; };
 		2939B2212F8F293C00A52946 /* ServerConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B2222F8F293C00A52946 /* ServerConfigStore.swift */; };
@@ -125,6 +126,7 @@
 		74A12153C95D3E2ADD86D54E /* ClientCertificatesTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientCertificatesTableView.swift; sourceTree = "<group>"; };
 		2939B21E2F8F293C00A52946 /* CustomHeaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomHeaders.swift; sourceTree = "<group>"; };
 		BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientCertificate.swift; sourceTree = "<group>"; };
+		E39E2645C401B64086F5412E /* CertificateFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertificateFile.swift; sourceTree = "<group>"; };
 		2939B2222F8F293C00A52946 /* ServerConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConfigStore.swift; sourceTree = "<group>"; };
 		2968F2AC2FBA530200480665 /* AttachmentProgressState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentProgressState.swift; sourceTree = "<group>"; };
 		29B4EB052FD7C5C1005CA516 /* CriticalAlertsSettingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CriticalAlertsSettingView.swift; sourceTree = "<group>"; };
@@ -349,6 +351,7 @@
 				9474F211283327C200CDE4DD /* Helpers.swift */,
 				2939B21E2F8F293C00A52946 /* CustomHeaders.swift */,
 				BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */,
+				E39E2645C401B64086F5412E /* CertificateFile.swift */,
 				94A3F7C928386B2100C48E79 /* Config.swift */,
 				29E8419D2FB417EA00F927E4 /* AttachmentFileStore.swift */,
 				9474F216283531A200CDE4DD /* Log.swift */,
@@ -541,6 +544,7 @@
 				9474F212283327C200CDE4DD /* Helpers.swift in Sources */,
 				2939B21F2F8F293C00A52946 /* CustomHeaders.swift in Sources */,
 				7C8976FB02EE0AA684D8B894 /* ClientCertificate.swift in Sources */,
+				901BFD021D4E1E177538ED65 /* CertificateFile.swift in Sources */,
 				9474F217283531A300CDE4DD /* Log.swift in Sources */,
 				94A3F7C8283734D900C48E79 /* SubscriptionManager.swift in Sources */,
 				9474F1D2282F2D2C00CDE4DD /* AppDelegate.swift in Sources */,
