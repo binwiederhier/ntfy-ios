@@ -1,15 +1,21 @@
 import Foundation
+import Security
+@testable import ntfy
 
 /// Throwaway certificates for these tests only; their keys protect nothing. A test CA issued a
-/// client certificate, valid until 2036-11-29.
+/// server certificate for localhost and a client certificate, all valid until 2036-11-29.
 /// Made with OpenSSL 3:
 ///
 ///     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.crt \
 ///         -days 3650 -subj "/O=ntfy tests/CN=ntfy test CA"
+///     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr -subj "/CN=localhost"
+///     openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -out server.crt \
+///         -extfile <(printf "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
 ///     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout client.key -out client.csr \
 ///         -subj "/OU=Test device/CN=test@example.com"
 ///     openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -out client.crt \
 ///         -extfile <(printf "extendedKeyUsage=clientAuth\n")
+///     openssl pkcs12 -export -inkey server.key -in server.crt -passout pass:fixture-pass -out server.p12
 ///     openssl pkcs12 -export -inkey client.key -in client.crt -certfile ca.crt -passout pass:fixture-pass -out client-aes.p12
 ///     openssl pkcs12 -export -legacy -inkey client.key -in client.crt -certfile ca.crt -passout pass:fixture-pass -out client-legacy.p12
 ///     openssl pkcs12 -export -nokeys -in client.crt -passout pass:fixture-pass -out client-nokey.p12
@@ -19,6 +25,30 @@ enum TestCertificates {
     static let clientIssuer = "ntfy test CA"
     /// The client certificate's notAfter, 2036-11-29 02:12:01 UTC.
     static let clientNotValidAfter = Date(timeIntervalSince1970: 2111537521)
+
+    /// Server certificate and key for localhost (OpenSSL 3 defaults: AES-256-CBC, PBKDF2).
+    static let server = Data(base64Encoded: """
+MIIEZAIBAzCCBBIGCSqGSIb3DQEHAaCCBAMEggP/MIID+zCCAqoGCSqGSIb3DQEHBqCCApswggKX
+AgEAMIICkAYJKoZIhvcNAQcBMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBAHJEgJ3XY4
+bTZsuOlwLGNDAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQOS98BmwyoHAxDHnudFMh
+ooCCAiDKs6szn+RXK5Y8lkNzO/ELcKc+BnfgO/CirGJ3Z6oRQON9u6rwzywGNHs7153b2foDZdvI
+9jVq3KFTPJzNEUU0q3rrtnqX9hWVS4sfuCp20iiUyjRw5JSjtDpo1rInnSd0JmAugI+IjStn62S5
+lC65WByiWnmgg84hcal1LrJq5/eBxQa661sAQ9Gryp9RHrfjgiixmfsE9noaNVxEOnlN9B+xSHAe
+s/SM6NL6AMDdhiOWiQlD+KwdSX22/xslcMuevgaM7q8Hpv/CbFIi5GSu5wbves6Qo7FDBe2/3Zrv
+lwVTmuRNfTUGVbgr9wESWZeLY1a43Cn1kjsGjwwFu9DGOoUmo5lkhbtqeH0a6yKaS4WgyuVo7xC3
+GKtzSNARoVQHBRWU0nTrtadrBlmQsEo83hVh9yZZw/5HnJVniiB+bTfYGwQDi8QA8ASV8msRXTM+
+dmDVhhwoDoEmrzLMMDoi8OjlMeRNPo5GaV+WEiTC6EMBRP62ZAzgYfbw2cEzZ5NGNYSHB04iB337
+mi3umMOvfRmMTu2kDJqYyQrsiLUcVTio5dQtlC6i0pGUZN6vsGFaB7rVZsuFuf0QnsRCVdjDEpel
+60NKZKfgMdALAKrXusYMhB3/FWvWTO60xF9qnqGCTRJ9FCNv7K2QVErcZiOZ3oiQSlQRsmZQ7F32
+aNmKmr1mdc24EXByL697lBvSBYkQPBSNkYVfrr5HbP0LlvMFMIIBSQYJKoZIhvcNAQcBoIIBOgSC
+ATYwggEyMIIBLgYLKoZIhvcNAQwKAQKggfcwgfQwXwYJKoZIhvcNAQUNMFIwMQYJKoZIhvcNAQUM
+MCQEEB7qUgnIP7qFyrvcgMd4ggQCAggAMAwGCCqGSIb3DQIJBQAwHQYJYIZIAWUDBAEqBBD7GeCC
+XW7ES0Kg8dFKnW78BIGQbuoJ+prbOB+xAGaOgbHfODTidOOrGtIjDUeo3AEJikcOa8GlhDVNl5z6
++dcXL45VOFN/v082GMAreiPsXYPZMTkQGuraoKSh7xVvKOwmtUp/Tv7PEHH83Le59W3ZvDz90qE7
+9JY+PJZ859/6n0v1vGhnhayTuTXg2VNQvoEzNm4osXXHOg2LozUaj60YAF9oMSUwIwYJKoZIhvcN
+AQkVMRYEFJKwCDt7NOM0RGx2pMszl70y2dTWMEkwMTANBglghkgBZQMEAgEFAAQg4FxTT7w1nklS
+Xyn0VAcSyZiuZ0xhvRr2Y8DJYJgsaNsEEBZdohfaQV1agPlMtq7qzu4CAggA
+""", options: .ignoreUnknownCharacters)!
 
     /// Client certificate and key, with OpenSSL 3's default encryption (AES-256-CBC, PBKDF2).
     static let clientAes = Data(base64Encoded: """
@@ -100,4 +130,8 @@ qU//04wXqonFwjzG/lyYw4Ycan9I/ma3DSTUixU2hpm3VJ+n2FKT2uPl3RHagP5yhWC61ibACDeT
 ZQMEAgEFAAQgjXybF0fI19oYiLqckUDRVOyb+RtQ8wcUrecLSHapjA0EEOfH3fupCKaxCOIs2SRi
 vbQCAggA
 """, options: .ignoreUnknownCharacters)!
+
+    static func identity(_ pkcs12: Data) throws -> SecIdentity {
+        try ClientCertificate.importIdentity(pkcs12: pkcs12, passphrase: passphrase)
+    }
 }

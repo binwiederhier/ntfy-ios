@@ -184,9 +184,10 @@ class ApiService {
     }
 
     /// Every session the app opens to a ntfy server, or to the target of an HTTP action, is
-    /// created here, so connection-level settings apply to all of them in the same way.
+    /// created here, so each presents the server's client certificate when it asks for one. A
+    /// caller with a delegate of its own must forward challenges to ClientCertificateChallengeHandler.
     static func newSession(configuration: URLSessionConfiguration, delegate: URLSessionDelegate? = nil) -> URLSession {
-        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        return URLSession(configuration: configuration, delegate: delegate ?? ClientCertificateChallengeHandler.shared, delegateQueue: nil)
     }
 }
 
