@@ -47,6 +47,23 @@ struct SubscriptionManager {
         poll(subscription) { _ in }
     }
     
+    /// Polls and returns once every poll has finished and its result is recorded, so pull to refresh
+    /// keeps its spinner until there is something to show.
+    @MainActor
+    func refresh(_ subscriptions: [Subscription]) async {
+        await withCheckedContinuation { continuation in
+            let group = DispatchGroup()
+            for subscription in subscriptions {
+                group.enter()
+                poll(subscription) { _ in group.leave() }
+            }
+            // On the main queue, after the blocks that poll() queued there to record each result
+            group.notify(queue: .main) {
+                continuation.resume()
+            }
+        }
+    }
+    
     func poll(_ subscription: Subscription, completionHandler: @escaping ([Message]) -> Void) {
         // This is a bit of a hack but it prevents us from polling dead subscriptions
         if (subscription.baseUrl == nil) {

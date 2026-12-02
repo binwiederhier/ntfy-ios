@@ -19,7 +19,7 @@ struct SubscriptionListView: View {
             if #available(iOS 15.0, *) {
                 subscriptionList
                     .refreshable {
-                        pollSubscriptions()
+                        await subscriptionManager.refresh(subscriptionsModel.subscriptions)
                     }
             } else {
                 subscriptionList

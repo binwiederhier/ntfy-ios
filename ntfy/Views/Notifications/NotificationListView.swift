@@ -39,7 +39,7 @@ struct NotificationListView: View {
     var body: some View {
         notificationList
             .refreshable {
-                subscriptionManager.poll(subscription)
+                await subscriptionManager.refresh([subscription])
             }
             .safeAreaInset(edge: .top) {
                 pollErrorBanner

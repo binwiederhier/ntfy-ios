@@ -76,6 +76,20 @@ struct SubscriptionManagerTests {
         #expect(!message.contains("NSURLErrorDomain"))
     }
 
+    @Test func refreshReturnsWithEveryResultRecorded() async throws {
+        let deniedServer = try await StatusServer(statusCode: 401)
+        let workingServer = try await StatusServer(statusCode: 200)
+        let denied = store.saveSubscription(baseUrl: deniedServer.baseUrl, topic: "garage")
+        let unreachable = store.saveSubscription(baseUrl: try await StatusServer.closedPortBaseUrl(), topic: "garage")
+        let working = store.saveSubscription(baseUrl: workingServer.baseUrl, topic: "garage")
+
+        await manager.refresh([denied, unreachable, working])
+
+        #expect((pollErrors.error(for: denied) as? URLError)?.code == .userAuthenticationRequired)
+        #expect((pollErrors.error(for: unreachable) as? URLError)?.code == .cannotConnectToHost)
+        #expect(pollErrors.error(for: working) == nil)
+    }
+
     @Test func failedPollRecordsWhenItFailed() async throws {
         let server = try await StatusServer(statusCode: 500)
         let subscription = store.saveSubscription(baseUrl: server.baseUrl, topic: "garage")
@@ -141,14 +155,8 @@ struct SubscriptionManagerTests {
             == "Access denied. Check the user for this server in Settings. · 3 hr. ago")
     }
 
-    /// Polls, then waits for the result to be recorded, which happens on the main queue.
     private func poll(_ subscription: Subscription) async {
-        await withCheckedContinuation { continuation in
-            manager.poll(subscription) { _ in continuation.resume() }
-        }
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async { continuation.resume() }
-        }
+        await manager.refresh([subscription])
     }
 }
 
