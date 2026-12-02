@@ -1,0 +1,35 @@
+import Foundation
+import Testing
+@testable import ntfy
+
+struct ApiServiceTests {
+    @Test func requestsCarryTheUserAgentAndUser() {
+        TemporaryServerConfigStore.with { store in
+            let request = ApiService(serverConfigStore: store).newRequest(
+                url: URL(string: "https://ntfy.example.com/alerts/json")!,
+                user: BasicUser(username: "phil", password: "secret")
+            )
+            #expect(request.value(forHTTPHeaderField: "User-Agent") == ApiService.userAgent)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Basic cGhpbDpzZWNyZXQ=")
+        }
+    }
+
+    @Test func requestsToAServerCarryItsCustomHeaders() {
+        TemporaryServerConfigStore.with { store in
+            store.saveHeaders(baseUrl: "https://ntfy.example.com", headers: ["CF-Access-Client-Id": "id", "X-Token": "secret"])
+            let request = ApiService(serverConfigStore: store).newRequest(url: URL(string: "https://ntfy.example.com/alerts/json")!, user: nil)
+            #expect(request.value(forHTTPHeaderField: "CF-Access-Client-Id") == "id")
+            #expect(request.value(forHTTPHeaderField: "X-Token") == "secret")
+        }
+    }
+
+    @Test func requestsToOtherServersDoNot() {
+        TemporaryServerConfigStore.with { store in
+            store.saveHeaders(baseUrl: "https://ntfy.example.com", headers: ["X-Token": "secret"])
+            let api = ApiService(serverConfigStore: store)
+            for other in ["https://other.example.com/alerts", "http://ntfy.example.com/alerts", "https://ntfy.example.com:8443/alerts"] {
+                #expect(api.newRequest(url: URL(string: other)!, user: nil).value(forHTTPHeaderField: "X-Token") == nil)
+            }
+        }
+    }
+}

@@ -5,6 +5,11 @@ class ApiService {
     static let userAgent = "ntfy/\(Config.version) (build \(Config.build); iOS \(Config.osVersion))"
 
     private let tag = "ApiService"
+    private let serverConfigStore: ServerConfigStore
+
+    init(serverConfigStore: ServerConfigStore = .shared) {
+        self.serverConfigStore = serverConfigStore
+    }
 
     func poll(subscription: Subscription, user: BasicUser?, completionHandler: @escaping ([Message]?, Error?) -> Void) {
         guard let url = URL(string: subscription.urlString()) else {
@@ -149,7 +154,7 @@ class ApiService {
         }.resume()
     }
 
-    private func newRequest(url: URL, user: BasicUser?) -> URLRequest {
+    func newRequest(url: URL, user: BasicUser?) -> URLRequest {
         var request = URLRequest(url: url)
         request.setValue(ApiService.userAgent, forHTTPHeaderField: "User-Agent")
         if let user = user {
@@ -157,7 +162,7 @@ class ApiService {
         }
         // Custom headers are owned by the networking layer: look up by server, never threaded through call sites.
         if let baseUrl = baseUrl(from: url) {
-            for (key, value) in ServerConfigStore.shared.getHeaders(baseUrl: baseUrl) {
+            for (key, value) in serverConfigStore.getHeaders(baseUrl: baseUrl) {
                 request.setValue(value, forHTTPHeaderField: key)
             }
         }

@@ -6,9 +6,17 @@ import Security
 class ServerConfigStore {
     static let shared = ServerConfigStore()
     private static let tag = "ServerConfigStore"
-    private static let service = "io.heckel.ntfy.serverHeaders"
+    static let defaultService = "io.heckel.ntfy.serverHeaders"
     /// Must be present in `keychain-access-groups` in both ntfy and ntfyNSE entitlements.
     static let accessGroup = "group.io.heckel.ntfy"
+
+    /// The keychain service the items are stored under. Tests pass their own, so they never
+    /// read or overwrite the headers configured in the app.
+    private let service: String
+
+    init(service: String = ServerConfigStore.defaultService) {
+        self.service = service
+    }
 
     func getHeaders(baseUrl: String) -> [String: String] {
         let account = normalizeBaseUrl(baseUrl)
@@ -66,7 +74,7 @@ class ServerConfigStore {
     func allConfiguredBaseUrls() -> [String] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: ServerConfigStore.service,
+            kSecAttrService as String: service,
             kSecMatchLimit as String: kSecMatchLimitAll,
             kSecReturnAttributes as String: true,
         ]
@@ -85,7 +93,7 @@ class ServerConfigStore {
     private func baseQuery(account: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: ServerConfigStore.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         // The simulator keychain ignores access groups; setting one here makes lookups fail in dev.
