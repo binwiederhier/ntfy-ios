@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 /// Settings rows for the client certificates (mTLS), one per server, laid out like the custom
 /// headers above them. The certificates live in the keychain, which SwiftUI cannot observe,
-/// so the list is reloaded whenever the editor closes.
+/// so the list is reloaded whenever the editor closes, including the one for a file opened in
+/// ntfy from another app.
 struct ClientCertificatesTableView: View {
     @State private var entries: [ClientCertificateEntry] = []
     @State private var editor: ClientCertificateEditor?
@@ -35,6 +36,9 @@ struct ClientCertificatesTableView: View {
             .padding(.all, 4)
         }
         .onAppear { reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .clientCertificatesChanged)) { _ in
+            reload()
+        }
         .sheet(item: $editor, onDismiss: reload) { editor in
             ClientCertificateEditorView(existing: editor.entry) {
                 self.editor = nil
@@ -78,6 +82,12 @@ private enum ClientCertificateEditor: Identifiable {
     }
 }
 
+extension NSNotification.Name {
+    /// Posted when the sheet for a certificate file opened from another app goes away, since
+    /// that sheet is not presented from the settings list.
+    static let clientCertificatesChanged = NSNotification.Name("clientCertificatesChanged")
+}
+
 private extension ClientCertificate {
     var isExpired: Bool {
         notValidAfter.map { $0 < Date() } ?? false
@@ -105,6 +115,16 @@ struct ClientCertificateEditorFields: Equatable {
     var pickedFileName: String?
     var pkcs12: Data?
     var errorMessage: String?
+
+    init() {}
+
+    /// A file opened in ntfy from another app starts out as if it had been picked in the sheet.
+    /// The server is left for the user to enter, as when adding a certificate in settings: it
+    /// cannot be guessed from the subscriptions, since a server that needs this certificate
+    /// refuses a subscription until the certificate is saved.
+    init(opened: OpenedCertificateFile) {
+        showRead(name: opened.name, contents: opened.contents)
+    }
 
     /// A file that was read replaces the previous one. One that was not also clears the previous
     /// one, so Next cannot go on with a file other than the one the message is about.
@@ -136,6 +156,18 @@ struct ClientCertificateEditorView: View {
     @State private var importing = false
     @State private var errorMessage: String?
 
+    /// A file opened in ntfy from another app starts out as if it had been picked here.
+    init(existing: ClientCertificateEntry? = nil, opened: OpenedCertificateFile? = nil, onDone: @escaping () -> Void) {
+        self.existing = existing
+        self.onDone = onDone
+        let fields = opened.map(ClientCertificateEditorFields.init(opened:)) ?? ClientCertificateEditorFields()
+        _baseUrl = State(initialValue: fields.baseUrl)
+        _password = State(initialValue: fields.password)
+        _pickedFileName = State(initialValue: fields.pickedFileName)
+        _pkcs12 = State(initialValue: fields.pkcs12)
+        _errorMessage = State(initialValue: fields.errorMessage)
+    }
+
     var body: some View {
         NavigationView {
             Form {
@@ -155,7 +187,8 @@ struct ClientCertificateEditorView: View {
                     }
                 } else {
                     Section(footer: Text("Import a certificate for mutual TLS authentication (PKCS#12). "
-                                         + "This certificate will be used when connecting to the server.")) {
+                                         + "This certificate will be used when connecting to the server. "
+                                         + "To open a certificate from Files or Mail, rename it to end in .ntfyp12.")) {
                         TextField("Service URL, e.g. https://ntfy.home.io", text: $baseUrl)
                             .disableAutocapitalization()
                             .disableAutocorrection(true)
@@ -168,9 +201,10 @@ struct ClientCertificateEditorView: View {
                                 .font(.footnote)
                                 .foregroundColor(.red)
                         }
-                        Button(pickedFileName ?? "Choose PKCS#12 file (.p12)") {
+                        Button(pickedFileName ?? "Choose certificate file (.p12, .ntfyp12)") {
                             importing = true
                         }
+                        .accessibilityHint(pickedFileName == nil ? "" : "Choose a different file")
                         SecureField("Password", text: $password)
                     }
                 }
@@ -198,7 +232,7 @@ struct ClientCertificateEditorView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.pkcs12]) { result in
+            .fileImporter(isPresented: $importing, allowedContentTypes: UTType.clientCertificateTypes) { result in
                 readPickedFile(result)
             }
         }
