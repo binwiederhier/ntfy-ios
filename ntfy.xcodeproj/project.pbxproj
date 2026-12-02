@@ -16,6 +16,7 @@
 		2939B21A2F8F293C00A52946 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B2112F8F293C00A52946 /* SettingsView.swift */; };
 		2939B21B2F8F293C00A52946 /* UserTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B2142F8F293C00A52946 /* UserTableView.swift */; };
 		2939B21D2F8F293C00A52946 /* ServerHeadersTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21C2F8F293C00A52946 /* ServerHeadersTableView.swift */; };
+		04D9D1A4EA9401EAF5CC8AEF /* ClientCertificatesTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74A12153C95D3E2ADD86D54E /* ClientCertificatesTableView.swift */; };
 		2939B21F2F8F293C00A52946 /* CustomHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21E2F8F293C00A52946 /* CustomHeaders.swift */; };
 		7C8976FB02EE0AA684D8B894 /* ClientCertificate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */; };
 		2939B2202F8F293C00A52946 /* CustomHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21E2F8F293C00A52946 /* CustomHeaders.swift */; };
@@ -121,6 +122,7 @@
 		2939B2132F8F293C00A52946 /* UserRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserRowView.swift; sourceTree = "<group>"; };
 		2939B2142F8F293C00A52946 /* UserTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserTableView.swift; sourceTree = "<group>"; };
 		2939B21C2F8F293C00A52946 /* ServerHeadersTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerHeadersTableView.swift; sourceTree = "<group>"; };
+		74A12153C95D3E2ADD86D54E /* ClientCertificatesTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientCertificatesTableView.swift; sourceTree = "<group>"; };
 		2939B21E2F8F293C00A52946 /* CustomHeaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomHeaders.swift; sourceTree = "<group>"; };
 		BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientCertificate.swift; sourceTree = "<group>"; };
 		2939B2222F8F293C00A52946 /* ServerConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConfigStore.swift; sourceTree = "<group>"; };
@@ -213,6 +215,7 @@
 				2939B2132F8F293C00A52946 /* UserRowView.swift */,
 				2939B2142F8F293C00A52946 /* UserTableView.swift */,
 				2939B21C2F8F293C00A52946 /* ServerHeadersTableView.swift */,
+				74A12153C95D3E2ADD86D54E /* ClientCertificatesTableView.swift */,
 			);
 			path = Settings;
 			sourceTree = "<group>";
@@ -529,6 +532,7 @@
 				2939B21A2F8F293C00A52946 /* SettingsView.swift in Sources */,
 				2939B21B2F8F293C00A52946 /* UserTableView.swift in Sources */,
 				2939B21D2F8F293C00A52946 /* ServerHeadersTableView.swift in Sources */,
+				04D9D1A4EA9401EAF5CC8AEF /* ClientCertificatesTableView.swift in Sources */,
 				E27008102AF0F64B006E33BA /* SubscriptionsObservable.swift in Sources */,
 				02024E60283D7CBB0064224A /* Extensions.swift in Sources */,
 				948671472841B0B20093C7A4 /* NotificationContent.swift in Sources */,
