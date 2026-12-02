@@ -155,6 +155,12 @@ class ApiService {
     }
 
     func newRequest(url: URL, user: BasicUser?) -> URLRequest {
+        newRequest(url: url, authorization: user?.toHeader())
+    }
+
+    /// Every request to a ntfy server, including attachment downloads, is built here, so it
+    /// carries the server's custom headers.
+    func newRequest(url: URL, authorization: String?) -> URLRequest {
         var request = URLRequest(url: url)
         // Custom headers are owned by the networking layer: look up by server, never threaded through call sites.
         if let baseUrl = serverConfigStore.configuredBaseUrl(for: url) {
@@ -164,8 +170,8 @@ class ApiService {
         }
         // Set after the custom headers, so the ntfy user wins if a server somehow has both.
         request.setValue(ApiService.userAgent, forHTTPHeaderField: "User-Agent")
-        if let user = user {
-            request.setValue(user.toHeader(), forHTTPHeaderField: "Authorization")
+        if let authorization {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
         return request
     }
