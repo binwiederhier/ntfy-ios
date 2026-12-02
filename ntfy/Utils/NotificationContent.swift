@@ -104,7 +104,7 @@ extension UNMutableNotificationContent {
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 20
 
-        URLSession(configuration: config).downloadTask(with: request) { tempUrl, response, _ in
+        ApiService.newSession(configuration: config).downloadTask(with: request) { tempUrl, response, _ in
             guard
                 let tempUrl,
                 let httpResponse = response as? HTTPURLResponse,

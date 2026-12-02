@@ -180,7 +180,13 @@ class ApiService {
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = timeout
         sessionConfig.timeoutIntervalForResource = timeout
-        return URLSession(configuration: sessionConfig)
+        return ApiService.newSession(configuration: sessionConfig)
+    }
+
+    /// Every session the app opens to a ntfy server, or to the target of an HTTP action, is
+    /// created here, so connection-level settings apply to all of them in the same way.
+    static func newSession(configuration: URLSessionConfiguration, delegate: URLSessionDelegate? = nil) -> URLSession {
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 }
 

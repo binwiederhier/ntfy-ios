@@ -33,7 +33,7 @@ enum AttachmentFileStore {
         config.timeoutIntervalForResource = 30
 
         let delegate = DownloadDelegate(maxSize: maxSize, onProgress: onProgress)
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let session = ApiService.newSession(configuration: config, delegate: delegate)
         let (temporaryFileUrl, response) = try await delegate.download(using: session, request: request)
         guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
             throw AttachmentDownloadError.badResponse
