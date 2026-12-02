@@ -15,6 +15,7 @@ struct NotificationListView: View {
     
     @ObservedObject var subscription: Subscription
     @ObservedObject var notificationsModel: NotificationsObservable
+    @ObservedObject private var pollErrors = PollErrors.shared
     
     @State private var editMode = EditMode.inactive
     @State private var selection = Set<Notification>()
@@ -40,6 +41,20 @@ struct NotificationListView: View {
             .refreshable {
                 subscriptionManager.poll(subscription)
             }
+            .safeAreaInset(edge: .top) {
+                pollErrorBanner
+            }
+    }
+
+    @ViewBuilder
+    private var pollErrorBanner: some View {
+        if let failure = pollErrors.failure(for: subscription) {
+            PollErrorLabel(failure: failure)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground))
+        }
     }
     
     private var notificationList: some View {

@@ -53,6 +53,29 @@ struct SubscriptionManagerTests {
         #expect(pollErrors.error(for: subscription) == nil)
     }
 
+    @Test(arguments: [401, 403])
+    func accessDeniedMessagePointsAtTheUser(statusCode: Int) async throws {
+        let server = try await StatusServer(statusCode: statusCode)
+        let subscription = store.saveSubscription(baseUrl: server.baseUrl, topic: "garage")
+
+        await poll(subscription)
+
+        let error = try #require(pollErrors.error(for: subscription))
+        #expect(PollErrors.message(for: error) == "Access denied. Check the user for this server in Settings.")
+    }
+
+    @Test func unreachableServerMessageUsesTheSystemDescription() async throws {
+        let subscription = store.saveSubscription(baseUrl: try await StatusServer.closedPortBaseUrl(), topic: "garage")
+
+        await poll(subscription)
+
+        let error = try #require(pollErrors.error(for: subscription))
+        let message = PollErrors.message(for: error)
+        #expect(message == error.localizedDescription)
+        // A URLError with no description of its own reads "The operation couldn't be completed. (NSURLErrorDomain ...)"
+        #expect(!message.contains("NSURLErrorDomain"))
+    }
+
     @Test func failedPollRecordsWhenItFailed() async throws {
         let server = try await StatusServer(statusCode: 500)
         let subscription = store.saveSubscription(baseUrl: server.baseUrl, topic: "garage")
@@ -85,6 +108,37 @@ struct SubscriptionManagerTests {
         pollErrors.set(nil, for: subscription.urlString())
 
         #expect(pollErrors.failure(for: subscription) == nil)
+    }
+
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private static let english = Locale(identifier: "en_US")
+
+    /// Seconds before `now` and the age shown for them. Typed up front: as an inline literal in
+    /// `@Test(arguments:)` it is too slow for the compiler to type-check.
+    private static let ages: [(TimeInterval, String)] = [
+        (0, "now"),
+        (45, "45 sec. ago"),
+        (3 * 60, "3 min. ago"),
+        (3 * 3600, "3 hr. ago"),
+        (24 * 3600, "yesterday"),
+        (3 * 24 * 3600, "3 days ago")
+    ]
+
+    @Test(arguments: ages)
+    func ageSaysHowLongAgo(secondsAgo: TimeInterval, expected: String) {
+        let failed = Self.now.addingTimeInterval(-secondsAgo)
+        #expect(PollErrors.age(of: failed, relativeTo: Self.now, locale: Self.english) == expected)
+    }
+
+    @Test func ageOfAFailureAfterNowIsNow() {
+        let failed = Self.now.addingTimeInterval(120)
+        #expect(PollErrors.age(of: failed, relativeTo: Self.now, locale: Self.english) == "now")
+    }
+
+    @Test func summaryAppendsTheAge() {
+        let failure = PollErrors.Failure(error: URLError(.userAuthenticationRequired), date: Self.now.addingTimeInterval(-3 * 3600))
+        #expect(PollErrors.summary(of: failure, relativeTo: Self.now, locale: Self.english)
+            == "Access denied. Check the user for this server in Settings. · 3 hr. ago")
     }
 
     /// Polls, then waits for the result to be recorded, which happens on the main queue.

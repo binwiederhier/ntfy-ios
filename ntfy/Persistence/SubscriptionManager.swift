@@ -108,4 +108,31 @@ final class PollErrors: ObservableObject {
     func set(_ error: Error?, for subscriptionUrl: String, at date: Date = Date()) {
         failures[subscriptionUrl] = error.map { Failure(error: $0, date: date) }
     }
+
+    /// One line for the user. A rejected user gets its own text, since that is the failure people
+    /// can fix themselves. Anything else uses the system's description, which already says whether
+    /// the server could not be found, refused the connection, timed out or failed the TLS handshake.
+    static func message(for error: Error) -> String {
+        if (error as? URLError)?.code == .userAuthenticationRequired {
+            return "Access denied. Check the user for this server in Settings."
+        }
+        return error.localizedDescription
+    }
+
+    /// How long ago a poll failed, e.g. "3 hr. ago" or "now", so an old error reads as old. Takes
+    /// `now` and `locale` so tests can pin them; the views pass the time they draw at. A failure
+    /// time ahead of `now` (the clock moved back) reads as "now" rather than "in 2 min.".
+    static func age(of date: Date, relativeTo now: Date = Date(), locale: Locale = .current) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        formatter.dateTimeStyle = .named
+        formatter.locale = locale
+        return formatter.localizedString(for: min(date, now), relativeTo: now)
+    }
+
+    /// The line the views show: the message and how old it is, e.g.
+    /// "Couldn't connect to the server · 3 hr. ago".
+    static func summary(of failure: Failure, relativeTo now: Date = Date(), locale: Locale = .current) -> String {
+        "\(message(for: failure.error)) · \(age(of: failure.date, relativeTo: now, locale: locale))"
+    }
 }
