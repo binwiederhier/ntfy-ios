@@ -42,4 +42,15 @@ struct ApiServiceTests {
             #expect(api.newRequest(url: URL(string: "https://ntfy.example.com/alerts/json")!, user: nil).value(forHTTPHeaderField: "X-Token") == "port")
         }
     }
+
+    @Test func storedHeadersThatBreakTheRulesAreNotSent() {
+        TemporaryServerConfigStore.with { store in
+            store.saveHeaders(baseUrl: "https://ntfy.example.com", headers: ["Host": "evil.test", "X-Bad": "a\r\nInjected: 1", "X-Good": "ok"])
+            let request = ApiService(serverConfigStore: store).newRequest(url: URL(string: "https://ntfy.example.com/alerts")!, user: nil)
+            #expect(request.value(forHTTPHeaderField: "Host") == nil)
+            #expect(request.value(forHTTPHeaderField: "X-Bad") == nil)
+            #expect(request.value(forHTTPHeaderField: "Injected") == nil)
+            #expect(request.value(forHTTPHeaderField: "X-Good") == "ok")
+        }
+    }
 }

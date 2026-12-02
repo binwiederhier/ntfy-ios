@@ -162,7 +162,7 @@ class ApiService {
         }
         // Custom headers are owned by the networking layer: look up by server, never threaded through call sites.
         if let baseUrl = serverConfigStore.configuredBaseUrl(for: url) {
-            for (key, value) in serverConfigStore.getHeaders(baseUrl: baseUrl) {
+            for (key, value) in serverConfigStore.getHeaders(baseUrl: baseUrl) where CustomHeaders.isSendable(key: key, value: value) {
                 request.setValue(value, forHTTPHeaderField: key)
             }
         }

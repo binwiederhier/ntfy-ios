@@ -65,7 +65,7 @@ struct ServerHeadersTableView: View {
                     }
                     Section(
                         header: Text("Headers"),
-                        footer: Text("Example: CF-Access-Client-Id, CF-Access-Client-Secret")
+                        footer: headersFooter
                     ) {
                         ForEach(headerItems.indices, id: \.self) { index in
                             HStack {
@@ -170,25 +170,17 @@ struct ServerHeadersTableView: View {
         normalizeBaseUrl(baseUrl.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func hasInvalidHeaderItem() -> Bool {
-        for item in headerItems {
-            let key = item.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = item.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if key.isEmpty && value.isEmpty {
-                continue
-            }
-            if key.isEmpty || value.isEmpty {
-                return true
-            }
-            if !CustomHeaders.isValidKey(key) {
-                return true
-            }
-            // Reject CR/LF in values to prevent header injection (URLRequest.setValue would crash anyway).
-            if value.contains(where: { $0.isNewline }) {
-                return true
-            }
+    private var headerValidation: CustomHeaders.Validation {
+        CustomHeaders.validate(headerItems.map { (key: $0.key, value: $0.value) })
+    }
+
+    @ViewBuilder
+    private var headersFooter: some View {
+        if case .invalid(let message) = headerValidation {
+            Text(message).foregroundColor(.red)
+        } else {
+            Text("Example: CF-Access-Client-Id, CF-Access-Client-Secret")
         }
-        return false
     }
 
     private func normalizedHeaders() -> [String: String] {
@@ -216,7 +208,7 @@ struct ServerHeadersTableView: View {
                 return false
             }
         }
-        if hasInvalidHeaderItem() {
+        if headerValidation != .valid {
             return false
         }
         return true
