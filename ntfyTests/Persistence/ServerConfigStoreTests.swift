@@ -112,4 +112,55 @@ struct ServerConfigStoreTests {
                     == ["https://example.com/ntfy/alerts", "https://example.com:443"])
         }
     }
+
+    // MARK: Client certificates
+
+    @Test func savedCertificatesAreReadBack() throws {
+        try TemporaryServerConfigStore.with { store in
+            let certificate = try ClientCertificate.load(pkcs12: TestCertificates.clientAes, passphrase: TestCertificates.passphrase)
+            try store.saveClientCertificate(baseUrl: "https://ntfy.example.com/", certificate: certificate)
+            #expect(store.getClientCertificate(baseUrl: "https://ntfy.example.com") == certificate)
+            #expect(store.allClientCertificateBaseUrls() == ["https://ntfy.example.com"])
+        }
+    }
+
+    @Test func certificatesAreOnlySavedForHttpsServers() throws {
+        try TemporaryServerConfigStore.with { store in
+            let certificate = try ClientCertificate.load(pkcs12: TestCertificates.clientAes, passphrase: TestCertificates.passphrase)
+            #expect(throws: ClientCertificateError.notHttps) {
+                try store.saveClientCertificate(baseUrl: "http://ntfy.example.com", certificate: certificate)
+            }
+            #expect(store.allClientCertificateBaseUrls().isEmpty)
+            try store.saveClientCertificate(baseUrl: "HTTPS://ntfy.example.com", certificate: certificate)
+            #expect(store.allClientCertificateBaseUrls() == ["HTTPS://ntfy.example.com"])
+        }
+    }
+
+    @Test func certificatesAndHeadersAreIndependent() throws {
+        try TemporaryServerConfigStore.with { store in
+            let certificate = try ClientCertificate.load(pkcs12: TestCertificates.clientAes, passphrase: TestCertificates.passphrase)
+            store.saveHeaders(baseUrl: "https://ntfy.example.com", headers: ["X-Token": "secret"])
+            try store.saveClientCertificate(baseUrl: "https://ntfy.example.com", certificate: certificate)
+
+            store.deleteClientCertificate(baseUrl: "https://ntfy.example.com")
+            #expect(store.getHeaders(baseUrl: "https://ntfy.example.com") == ["X-Token": "secret"])
+            #expect(store.getClientCertificate(baseUrl: "https://ntfy.example.com") == nil)
+            // The header list only lists servers with headers.
+            try store.saveClientCertificate(baseUrl: "https://other.example.com", certificate: certificate)
+            #expect(store.allConfiguredBaseUrls() == ["https://ntfy.example.com"])
+        }
+    }
+
+    @Test func certificatesAreFoundByOriginWhateverThePath() throws {
+        try TemporaryServerConfigStore.with { store in
+            let certificate = try ClientCertificate.load(pkcs12: TestCertificates.clientAes, passphrase: TestCertificates.passphrase)
+            try store.saveClientCertificate(baseUrl: "https://example.com/ntfy", certificate: certificate)
+            #expect(store.clientCertificate(for: URL(string: "https://example.com/ntfy/alerts/json")!) == certificate)
+            #expect(store.clientCertificate(for: URL(string: "https://EXAMPLE.com:443/other")!) == certificate)
+            #expect(store.clientCertificate(for: URL(string: "https://example.com:8443/ntfy/alerts")!) == nil)
+            #expect(store.clientCertificate(for: URL(string: "https://elsewhere.example.com/ntfy/alerts")!) == nil)
+            #expect(store.clientCertificateBaseUrl(sameOriginAs: "https://example.com/") == "https://example.com/ntfy")
+            #expect(store.clientCertificateBaseUrl(sameOriginAs: "https://elsewhere.example.com") == nil)
+        }
+    }
 }
