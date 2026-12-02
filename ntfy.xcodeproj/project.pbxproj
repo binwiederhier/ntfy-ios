@@ -17,7 +17,9 @@
 		2939B21B2F8F293C00A52946 /* UserTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B2142F8F293C00A52946 /* UserTableView.swift */; };
 		2939B21D2F8F293C00A52946 /* ServerHeadersTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21C2F8F293C00A52946 /* ServerHeadersTableView.swift */; };
 		2939B21F2F8F293C00A52946 /* CustomHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21E2F8F293C00A52946 /* CustomHeaders.swift */; };
+		7C8976FB02EE0AA684D8B894 /* ClientCertificate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */; };
 		2939B2202F8F293C00A52946 /* CustomHeaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B21E2F8F293C00A52946 /* CustomHeaders.swift */; };
+		71BA635421BDC982EFE6ECED /* ClientCertificate.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */; };
 		2939B2212F8F293C00A52946 /* ServerConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B2222F8F293C00A52946 /* ServerConfigStore.swift */; };
 		2939B2232F8F293C00A52946 /* ServerConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2939B2222F8F293C00A52946 /* ServerConfigStore.swift */; };
 		2968F2AD2FBA530200480665 /* AttachmentProgressState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2968F2AC2FBA530200480665 /* AttachmentProgressState.swift */; };
@@ -120,6 +122,7 @@
 		2939B2142F8F293C00A52946 /* UserTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserTableView.swift; sourceTree = "<group>"; };
 		2939B21C2F8F293C00A52946 /* ServerHeadersTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerHeadersTableView.swift; sourceTree = "<group>"; };
 		2939B21E2F8F293C00A52946 /* CustomHeaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomHeaders.swift; sourceTree = "<group>"; };
+		BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientCertificate.swift; sourceTree = "<group>"; };
 		2939B2222F8F293C00A52946 /* ServerConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConfigStore.swift; sourceTree = "<group>"; };
 		2968F2AC2FBA530200480665 /* AttachmentProgressState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentProgressState.swift; sourceTree = "<group>"; };
 		29B4EB052FD7C5C1005CA516 /* CriticalAlertsSettingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CriticalAlertsSettingView.swift; sourceTree = "<group>"; };
@@ -342,6 +345,7 @@
 				94CD1969283E666900973B93 /* EmojiManager.swift */,
 				9474F211283327C200CDE4DD /* Helpers.swift */,
 				2939B21E2F8F293C00A52946 /* CustomHeaders.swift */,
+				BAC2DD580C786EEB90C39473 /* ClientCertificate.swift */,
 				94A3F7C928386B2100C48E79 /* Config.swift */,
 				29E8419D2FB417EA00F927E4 /* AttachmentFileStore.swift */,
 				9474F216283531A200CDE4DD /* Log.swift */,
@@ -532,6 +536,7 @@
 				2939B2212F8F293C00A52946 /* ServerConfigStore.swift in Sources */,
 				9474F212283327C200CDE4DD /* Helpers.swift in Sources */,
 				2939B21F2F8F293C00A52946 /* CustomHeaders.swift in Sources */,
+				7C8976FB02EE0AA684D8B894 /* ClientCertificate.swift in Sources */,
 				9474F217283531A300CDE4DD /* Log.swift in Sources */,
 				94A3F7C8283734D900C48E79 /* SubscriptionManager.swift in Sources */,
 				9474F1D2282F2D2C00CDE4DD /* AppDelegate.swift in Sources */,
@@ -570,6 +575,7 @@
 				94E9196C28353E0100F30170 /* Log.swift in Sources */,
 				9474F2152834758700CDE4DD /* Helpers.swift in Sources */,
 				2939B2202F8F293C00A52946 /* CustomHeaders.swift in Sources */,
+				71BA635421BDC982EFE6ECED /* ClientCertificate.swift in Sources */,
 				9474F1E7282F3FFD00CDE4DD /* NotificationService.swift in Sources */,
 				94CD196B283E666900973B93 /* EmojiManager.swift in Sources */,
 				94867144283ECD370093C7A4 /* Actions.swift in Sources */,

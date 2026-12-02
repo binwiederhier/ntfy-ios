@@ -10,6 +10,9 @@ enum TemporaryServerConfigStore {
             for baseUrl in store.allConfiguredBaseUrls() {
                 store.deleteHeaders(baseUrl: baseUrl)
             }
+            for baseUrl in store.allClientCertificateBaseUrls() {
+                store.deleteClientCertificate(baseUrl: baseUrl)
+            }
         }
         return try body(store)
     }

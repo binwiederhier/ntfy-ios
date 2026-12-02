@@ -72,6 +72,10 @@ class ServerConfigStore {
     }
 
     func allConfiguredBaseUrls() -> [String] {
+        accounts(service: service)
+    }
+
+    private func accounts(service: String) -> [String] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -124,13 +128,14 @@ class ServerConfigStore {
     /// filled in, and its path is the server's path or below it. Comparing whole addresses this
     /// way finds servers hosted under a subpath (`https://example.com/ntfy`) and servers saved
     /// with an explicit default port. When several servers share a host, the longest path wins.
-    static func baseUrl(for url: URL, among baseUrls: [String]) -> String? {
+    /// With `matchingPath` false only scheme, host and port count, as for client certificates.
+    static func baseUrl(for url: URL, among baseUrls: [String], matchingPath: Bool = true) -> String? {
         guard let request = ServerAddress(url: url) else {
             return nil
         }
         var best: (baseUrl: String, path: String)?
         for baseUrl in baseUrls {
-            guard let server = ServerAddress(baseUrl: baseUrl), server.contains(request) else {
+            guard let server = ServerAddress(baseUrl: baseUrl), server.contains(request, matchingPath: matchingPath) else {
                 continue
             }
             if server.path.count > best?.path.count ?? -1 {
@@ -140,10 +145,86 @@ class ServerConfigStore {
         return best?.baseUrl
     }
 
-    private func baseQuery(account: String) -> [String: Any] {
+    // MARK: Client certificates
+
+    /// Certificates are items of their own, under a service next to the headers', so a server's
+    /// headers and its certificate can be set and removed independently.
+    private var certificateService: String {
+        service + ".clientCertificates"
+    }
+
+    func getClientCertificate(baseUrl: String) -> ClientCertificate? {
+        var query = baseQuery(account: normalizeBaseUrl(baseUrl), service: certificateService)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        do {
+            return try JSONDecoder().decode(ClientCertificate.self, from: data)
+        } catch {
+            Log.w(ServerConfigStore.tag, "Cannot read the client certificate for \(baseUrl)", error)
+            return nil
+        }
+    }
+
+    /// Throws, unlike saveHeaders, so the settings screen can say why a certificate was not saved.
+    func saveClientCertificate(baseUrl: String, certificate: ClientCertificate) throws {
+        guard URL(string: normalizeBaseUrl(baseUrl))?.scheme?.lowercased() == "https" else {
+            throw ClientCertificateError.notHttps
+        }
+        let data = try JSONEncoder().encode(certificate)
+        var query = baseQuery(account: normalizeBaseUrl(baseUrl), service: certificateService)
+        var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            query[kSecValueData as String] = data
+            // The notification service extension needs it while the phone is locked. A private key
+            // should not leave the device in a backup, hence ThisDeviceOnly.
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(query as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else {
+            throw ClientCertificateError.keychain(status)
+        }
+    }
+
+    func deleteClientCertificate(baseUrl: String) {
+        let query = baseQuery(account: normalizeBaseUrl(baseUrl), service: certificateService)
+        let status = SecItemDelete(query as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            Log.w(ServerConfigStore.tag, "Failed to delete client certificate, status \(status)")
+        }
+    }
+
+    /// The server already holding a certificate for this server's scheme, host and port, if any.
+    func clientCertificateBaseUrl(sameOriginAs baseUrl: String) -> String? {
+        guard let url = URL(string: normalizeBaseUrl(baseUrl)) else {
+            return nil
+        }
+        return ServerConfigStore.baseUrl(for: url, among: allClientCertificateBaseUrls(), matchingPath: false)
+    }
+
+    func allClientCertificateBaseUrls() -> [String] {
+        accounts(service: certificateService)
+    }
+
+    /// The certificate for a request's scheme, host and port. Unlike headers, the path does not
+    /// count: TLS presents a certificate once per connection, and connections are reused across
+    /// paths, so one host can only ever have one identity.
+    func clientCertificate(for url: URL) -> ClientCertificate? {
+        guard let baseUrl = ServerConfigStore.baseUrl(for: url, among: allClientCertificateBaseUrls(), matchingPath: false) else {
+            return nil
+        }
+        return getClientCertificate(baseUrl: baseUrl)
+    }
+
+    private func baseQuery(account: String, service: String? = nil) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: service ?? self.service,
             kSecAttrAccount as String: account,
         ]
         // The simulator keychain ignores access groups; setting one here makes lookups fail in dev.
@@ -183,9 +264,12 @@ private struct ServerAddress: Equatable {
         self.init(url: url)
     }
 
-    func contains(_ other: ServerAddress) -> Bool {
+    func contains(_ other: ServerAddress, matchingPath: Bool = true) -> Bool {
         guard scheme == other.scheme, host == other.host, port == other.port else {
             return false
+        }
+        guard matchingPath else {
+            return true
         }
         // A plain prefix check would let `/ntfy` claim requests to `/ntfy-other`.
         return path.isEmpty || other.path == path || other.path.hasPrefix(path + "/")
