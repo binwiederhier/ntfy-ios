@@ -58,6 +58,36 @@ xcodebuild test \
 In Xcode, `Cmd+U` runs the same tests. CI (`.github/workflows/ci.yml`) runs lint, then tests, on every pull request and
 push to `main`.
 
+## Manual testing: custom headers and client certificates
+
+`scripts/mtls-test-server.sh` runs ntfy in Docker behind a proxy that refuses connections without a client
+certificate and requests without the header `X-Test-Token: ntfy-test`, so both settings can be tried against a real
+server. It generates a test CA, a server certificate and a client certificate (`client.p12`, password `ntfy-test`)
+in `.mtls-test-server/`. `docker logs -f ntfy-mtls-test-proxy` shows each request with the client certificate the
+proxy received; refused handshakes appear there only with `debug` added to the Caddyfile's global options.
+
+In the simulator:
+
+1. `scripts/mtls-test-server.sh start --simulator booted` (with the simulator running). The simulator then trusts
+   the test CA, and `client.p12` is in Files under On My iPhone.
+2. Settings > Client certificates (mTLS): add `client.p12` for `https://localhost:8443`.
+3. Settings > Custom headers: add `X-Test-Token: ntfy-test` for the same server.
+4. Subscribe to a topic on `https://localhost:8443` and send a test notification. Publish to the topic from the Mac
+   (with `curl` as the script prints) a message with an attachment, and one with an HTTP action to
+   `https://localhost:8443/action-test/`; open the attachment and tap the action. The action is sent with the
+   certificate but without the header, as on Android, which is why that path does not require it.
+5. Remove the certificate and refresh: the proxy refuses the handshake.
+
+iOS turns a `.p12` file that arrives through Safari, AirDrop or drag and drop into a configuration profile, which
+apps cannot read. To get one into Files on a phone, send it from a Mac through iCloud Drive, as a `.zip`, or as an
+email attachment saved to Files. On a phone on the same network, start the server with
+`--host <your Mac's name>.local`, install `ca.crt` as a profile and enable it under Settings > General > About >
+Certificate Trust Settings, and use `https://<your Mac's name>.local:8443` as the server.
+
+The notification service extension cannot be tried in the simulator: `xcrun simctl push` shows a notification
+without running the extension, so it needs a phone and a real push. `scripts/mtls-test-server.sh stop` removes the
+containers.
+
 ## Known gaps
 
 - Unit tests cover helpers, message parsing, notification content, the `Store`, custom headers, client certificates
