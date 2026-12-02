@@ -161,18 +161,12 @@ class ApiService {
             request.setValue(user.toHeader(), forHTTPHeaderField: "Authorization")
         }
         // Custom headers are owned by the networking layer: look up by server, never threaded through call sites.
-        if let baseUrl = baseUrl(from: url) {
+        if let baseUrl = serverConfigStore.configuredBaseUrl(for: url) {
             for (key, value) in serverConfigStore.getHeaders(baseUrl: baseUrl) {
                 request.setValue(value, forHTTPHeaderField: key)
             }
         }
         return request
-    }
-
-    private func baseUrl(from url: URL) -> String? {
-        guard let scheme = url.scheme, let host = url.host else { return nil }
-        let portSuffix = url.port.map { ":\($0)" } ?? ""
-        return "\(scheme)://\(host)\(portSuffix)"
     }
 
     private func newSession(timeout: TimeInterval) -> URLSession {

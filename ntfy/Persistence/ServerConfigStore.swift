@@ -90,6 +90,31 @@ class ServerConfigStore {
         return items.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
     }
 
+    /// The configured server a request URL belongs to, if any.
+    func configuredBaseUrl(for url: URL) -> String? {
+        ServerConfigStore.baseUrl(for: url, among: allConfiguredBaseUrls())
+    }
+
+    /// A request belongs to a server when scheme, host and port match, with default ports
+    /// filled in, and its path is the server's path or below it. Comparing whole addresses this
+    /// way finds servers hosted under a subpath (`https://example.com/ntfy`) and servers saved
+    /// with an explicit default port. When several servers share a host, the longest path wins.
+    static func baseUrl(for url: URL, among baseUrls: [String]) -> String? {
+        guard let request = ServerAddress(url: url) else {
+            return nil
+        }
+        var best: (baseUrl: String, path: String)?
+        for baseUrl in baseUrls {
+            guard let server = ServerAddress(baseUrl: baseUrl), server.contains(request) else {
+                continue
+            }
+            if server.path.count > best?.path.count ?? -1 {
+                best = (baseUrl, server.path)
+            }
+        }
+        return best?.baseUrl
+    }
+
     private func baseQuery(account: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -101,5 +126,43 @@ class ServerConfigStore {
         query[kSecAttrAccessGroup as String] = ServerConfigStore.accessGroup
         #endif
         return query
+    }
+}
+
+/// Scheme, lowercased host, port (the scheme's default when absent) and path without a
+/// trailing slash.
+private struct ServerAddress {
+    let scheme: String
+    let host: String
+    let port: Int
+    let path: String
+
+    init?(url: URL) {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
+            return nil
+        }
+        self.scheme = scheme
+        self.host = host
+        self.port = url.port ?? (scheme == "https" ? 443 : 80)
+        var path = url.path
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        self.path = path
+    }
+
+    init?(baseUrl: String) {
+        guard let url = URL(string: normalizeBaseUrl(baseUrl)) else {
+            return nil
+        }
+        self.init(url: url)
+    }
+
+    func contains(_ other: ServerAddress) -> Bool {
+        guard scheme == other.scheme, host == other.host, port == other.port else {
+            return false
+        }
+        // A plain prefix check would let `/ntfy` claim requests to `/ntfy-other`.
+        return path.isEmpty || other.path == path || other.path.hasPrefix(path + "/")
     }
 }

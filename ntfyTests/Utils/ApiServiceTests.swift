@@ -32,4 +32,14 @@ struct ApiServiceTests {
             }
         }
     }
+
+    @Test func serversOnASubpathOrAnExplicitPortReceiveTheirHeaders() {
+        TemporaryServerConfigStore.with { store in
+            store.saveHeaders(baseUrl: "https://example.com/ntfy", headers: ["X-Token": "subpath"])
+            store.saveHeaders(baseUrl: "https://ntfy.example.com:443", headers: ["X-Token": "port"])
+            let api = ApiService(serverConfigStore: store)
+            #expect(api.newRequest(url: URL(string: "https://example.com/ntfy/alerts/json")!, user: nil).value(forHTTPHeaderField: "X-Token") == "subpath")
+            #expect(api.newRequest(url: URL(string: "https://ntfy.example.com/alerts/json")!, user: nil).value(forHTTPHeaderField: "X-Token") == "port")
+        }
+    }
 }
