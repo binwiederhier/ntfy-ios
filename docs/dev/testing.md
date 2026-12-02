@@ -24,7 +24,14 @@ than restating them here. Specific to this repo:
 - Inputs that vary are parameterized with `@Test(arguments:)` instead of a test per case.
 - Each test that touches Core Data creates its own `Store(inMemory: true)`. Tests that touch the store's main-queue
   context are `@MainActor`.
-- No real network in unit tests. Use `example.com` hosts in fixtures.
+- No real network in unit tests. Use `example.com` hosts in fixtures. A test that needs a server uses
+  `LocalTestServer`, which listens on the loopback interface, over plain HTTP or over TLS that can require a client
+  certificate, and records what it received. Test certificates are in `TestCertificates`, with the commands that
+  made them.
+- Tests of keychain-backed settings use `TemporaryServerConfigStore`, which stores under a keychain service of its own
+  and removes everything afterwards. Code that reads `ServerConfigStore.shared` directly (attachment downloads, the
+  challenge handler behind every session) is tested with entries in the shared store for a loopback or random
+  `example.com` host, removed again at the end of the test.
 - Adding a Core Data model version: add the previous current version to `ModelMigrationTests.shippedVersions`, so
   stores from every earlier version are tested against the new one.
 
@@ -53,9 +60,13 @@ push to `main`.
 
 ## Known gaps
 
-- Unit tests cover helpers, message parsing, notification content and the `Store`. `ApiService`,
-  `SubscriptionManager` and the NSE's `didReceive` have no tests.
+- Unit tests cover helpers, message parsing, notification content, the `Store`, custom headers, client certificates
+  and how `ApiService` builds requests. `ApiService`'s calls themselves (poll, publish), `SubscriptionManager` and the
+  NSE's `didReceive` have no tests.
 - `ApiService` creates its own `URLSession`, so tests can't stub HTTP without a small change.
+- The app's sessions leave server trust to the system, which does not trust the test CA, so the mutual TLS test runs
+  the app's client certificate handler from a session that trusts the loopback server. Testing against a real server
+  that requires a client certificate still needs a device or a simulator with network access.
 - There is no UI test target.
 - CI doesn't collect code coverage.
 
