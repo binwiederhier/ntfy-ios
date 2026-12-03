@@ -12,7 +12,9 @@
 # --host adds a name or IP to the server certificate, e.g. your Mac's name.local for a phone on the
 # same network. --simulator adds the test CA to that simulator's trusted roots and puts client.p12
 # in its Files app (On My iPhone), since iOS turns a .p12 that arrives by Safari, AirDrop or
-# drag and drop into a configuration profile, which apps cannot use.
+# drag and drop into a configuration profile, which apps cannot use. It also puts the same file
+# there as client.ntfyp12: iOS never offers a .p12 to other apps from Files, so that copy is the
+# one that opens in ntfy with a tap or Share.
 #
 # Requests to /action-test/ need the certificate but not the header, and answer 200: HTTP action
 # buttons get the target server's certificate but not its custom headers (as on Android), so an
@@ -96,11 +98,13 @@ copy_to_simulator_files() {
         done
     fi
     if [[ -z "$container" ]]; then
-        echo "Could not find the simulator's Files storage; copy $dir/client.p12 to the device another way" >&2
+        echo "Could not find the simulator's Files storage; copy $dir/client.p12 to the device another way," \
+            "and as client.ntfyp12 to open it in ntfy from Files" >&2
         return
     fi
     mkdir -p "$container/File Provider Storage"
     cp "$dir/client.p12" "$container/File Provider Storage/"
+    cp "$dir/client.p12" "$container/File Provider Storage/client.ntfyp12"
 }
 
 simulator_udid() {
@@ -157,6 +161,7 @@ ntfy is at https://${hosts[0]}:$port, behind a proxy that requires a client cert
 
   Test CA:            $dir/ca.crt  (trust it on the device: see docs/dev/testing.md)
   Client certificate: $dir/client.p12  (password: $password)
+                      renamed to client.ntfyp12, it opens in ntfy from Files (--simulator copies both)
 
   Check from this Mac:
     curl --cacert "$dir/ca.crt" --cert "$dir/client.crt" --key "$dir/client.key" \\
