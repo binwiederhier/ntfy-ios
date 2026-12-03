@@ -34,6 +34,19 @@ struct SettingsView: View {
                 ) {
                     UserTableView(dialog: $userDialog)
                 }
+                Section(
+                    header: Text("Custom headers"),
+                    footer: Text("Custom headers are sent with all requests to the given server.")
+                ) {
+                    ServerHeadersTableView()
+                }
+                Section(
+                    header: Text("Client certificates (mTLS)"),
+                    footer: Text("A client certificate is presented to the given server when it asks for one, "
+                                 + "e.g. if it is behind a proxy that requires mutual TLS.")
+                ) {
+                    ClientCertificatesTableView()
+                }
                 Section(header: Text("About")) {
                     AboutView()
                 }

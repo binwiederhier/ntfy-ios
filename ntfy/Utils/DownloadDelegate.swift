@@ -28,6 +28,17 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, URLSessionDa
         }
     }
 
+    // Attachment sessions use this delegate rather than ApiService's default, so it passes
+    // client certificate challenges on itself.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        ClientCertificateChallengeHandler.shared.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         self.response = response
         if let maxSize, response.expectedContentLength > 0, response.expectedContentLength > maxSize {
