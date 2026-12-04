@@ -197,7 +197,9 @@ struct ClientCertificateEditorView: View {
                                 .font(.footnote)
                                 .foregroundColor(.red)
                         } else if let existingServer {
-                            Text("A client certificate already exists for \(shortUrl(url: existingServer))")
+                            // Says how to go on, since a renewed certificate for the same server lands here.
+                            Text("A client certificate already exists for \(shortUrl(url: existingServer)). "
+                                 + "Delete it under Settings > Client certificates first.")
                                 .font(.footnote)
                                 .foregroundColor(.red)
                         }
