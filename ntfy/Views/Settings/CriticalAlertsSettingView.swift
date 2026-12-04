@@ -29,7 +29,7 @@ struct CriticalAlertsSettingView: View {
                     .foregroundColor(.red)
                     .font(.system(size: 22))
 
-                Text("Critical Alerts")
+                Text("Critical alerts for max priority")
                     .foregroundColor(.primary)
             }
         }

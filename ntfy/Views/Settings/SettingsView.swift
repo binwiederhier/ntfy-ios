@@ -23,8 +23,8 @@ struct SettingsView: View {
                     AttachmentAutoDownloadView()
                 }
                 Section(
-                    footer: Text("Max priority notifications break through to grab your attention, appearing on the lock screen and playing a sound "
-                        + "even when focus mode is on or your device is muted. Override this per topic from the topic's menu.")
+                    footer: Text("Max priority notifications play a sound and show on the lock screen, even when your device is muted "
+                        + "or a Focus is on. Override this per topic from the topic's ⋯ menu.")
                 ) {
                     CriticalAlertsSettingView()
                 }
