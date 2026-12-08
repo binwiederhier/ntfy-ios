@@ -80,6 +80,14 @@ struct StoreTests {
         #expect(!store.getCriticalAlertsEnabled())
     }
 
+    @Test func showServerInTopicListDefaultsOnAndPersists() {
+        #expect(store.getShowServerInTopicList())
+        store.saveShowServerInTopicList(false)
+        #expect(!store.getShowServerInTopicList())
+        store.saveShowServerInTopicList(true)
+        #expect(store.getShowServerInTopicList())
+    }
+
     @Test(arguments: [
         ("  Garage  ", "Garage"),
         (String(repeating: "a", count: 70), String(repeating: "a", count: 64)),

@@ -16,6 +16,17 @@ struct SubscriptionTests {
         #expect(subscription.displayName() == want)
     }
 
+    @Test(arguments: [
+        (nil, "garage"),
+        ("", "garage"),
+        ("Garage door", "Garage door")
+    ] as [(String?, String)])
+    func displayNameHidesServerWhenAsked(customDisplayName: String?, want: String) {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "garage")
+        subscription.customDisplayName = customDisplayName
+        #expect(subscription.displayName(showServer: false) == want)
+    }
+
     @Test func newSubscriptionUsesGlobalCriticalAlerts() {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "garage")
         #expect(subscription.criticalAlertsSetting == .useGlobal)

@@ -26,6 +26,7 @@ class Store: ObservableObject {
     static let prefKeyDefaultBaseUrl = "defaultBaseUrl"
     static let prefKeyAttachmentAutoDownloadMaxSize = "attachmentAutoDownloadMaxSize"
     static let prefKeyCriticalAlertsEnabled = "criticalAlertsEnabled"
+    static let prefKeyShowServerInTopicList = "showServerInTopicList"
     static let autoDownloadNever = Constants.autoDownloadNever
     static let autoDownloadAlways = Constants.autoDownloadAlways
     static let autoDownload100KB = Constants.autoDownload100KB
@@ -417,6 +418,23 @@ class Store: ObservableObject {
             try context.save()
         } catch let error {
             Log.w(Store.tag, "Cannot store critical alerts preference", error)
+            rollbackAndRefresh()
+        }
+    }
+
+    /// On (true) unless the user turned it off, so existing installs keep showing server/topic.
+    func getShowServerInTopicList() -> Bool {
+        getPreference(key: Store.prefKeyShowServerInTopicList)?.value != "false"
+    }
+
+    func saveShowServerInTopicList(_ show: Bool) {
+        do {
+            let pref = getPreference(key: Store.prefKeyShowServerInTopicList) ?? Preference(context: context)
+            pref.key = Store.prefKeyShowServerInTopicList
+            pref.value = String(show)
+            try context.save()
+        } catch let error {
+            Log.w(Store.tag, "Cannot store show server in topic list preference", error)
             rollbackAndRefresh()
         }
     }

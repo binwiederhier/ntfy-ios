@@ -148,12 +148,19 @@ struct SubscriptionItemNavView: View {
 
 struct SubscriptionItemRowView: View {
     @ObservedObject var subscription: Subscription
-    
+    @FetchRequest(sortDescriptors: []) private var prefs: FetchedResults<Preference>
+
+    private var showServer: Bool {
+        prefs
+            .first { $0.key == Store.prefKeyShowServerInTopicList }?
+            .value != "false"
+    }
+
     var body: some View {
         let totalNotificationCount = subscription.notificationCount()
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(subscription.displayName())
+                Text(subscription.displayName(showServer: showServer))
                     .font(.headline)
                     .bold()
                     .lineLimit(1)

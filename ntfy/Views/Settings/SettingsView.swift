@@ -17,6 +17,13 @@ struct SettingsView: View {
                     DefaultServerView()
                 }
                 Section(
+                    header: Text("Display"),
+                    footer: Text("Turn off to show only the topic name in the list of subscribed topics. "
+                        + "Topics with a display name always show that name.")
+                ) {
+                    ShowServerInTopicListView()
+                }
+                Section(
                     header: Text("Notifications"),
                     footer: Text("Automatically download attachments up to the selected size. Attachments larger than this limit must be downloaded manually.")
                 ) {
@@ -57,6 +64,24 @@ struct SettingsView: View {
             )
         }
         .navigationViewStyle(StackNavigationViewStyle())
+    }
+}
+
+private struct ShowServerInTopicListView: View {
+    @EnvironmentObject private var store: Store
+    @FetchRequest(sortDescriptors: []) private var prefs: FetchedResults<Preference>
+
+    private var showServer: Bool {
+        prefs
+            .first { $0.key == Store.prefKeyShowServerInTopicList }?
+            .value != "false"
+    }
+
+    var body: some View {
+        Toggle("Show server in topic list", isOn: Binding(
+            get: { showServer },
+            set: { store.saveShowServerInTopicList($0) }
+        ))
     }
 }
 
