@@ -218,8 +218,8 @@ struct NotificationListView: View {
     }
     
     private var criticalAlertsMenu: some View {
-        Menu("Critical alerts") {
-            Picker("Critical alerts", selection: Binding(
+        Menu("Critical alerts (max priority)") {
+            Picker("Critical alerts (max priority)", selection: Binding(
                 get: { subscription.criticalAlertsSetting },
                 set: setCriticalAlerts
             )) {
