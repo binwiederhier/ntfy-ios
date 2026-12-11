@@ -124,8 +124,19 @@ class ApiService {
                 completionHandler(nil, error)
                 return
             }
-            guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+            guard let httpResponse = response as? HTTPURLResponse else {
                 completionHandler(nil, URLError(.badServerResponse))
+                return
+            }
+            guard (200..<300).contains(httpResponse.statusCode) else {
+                Log.e(self.tag, "Unexpected response \(httpResponse.statusCode) from \(url)")
+                // 401 and 403 get their own code, so the app can tell a wrong or missing user apart from a broken server
+                if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
+                    completionHandler(nil, URLError(.userAuthenticationRequired))
+                } else {
+                    let description = "Unexpected response from server: \(httpResponse.statusCode)"
+                    completionHandler(nil, URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: description]))
+                }
                 return
             }
             guard let data = data else {
