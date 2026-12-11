@@ -17,11 +17,12 @@ extension Subscription {
         return topicUrl(baseUrl: baseUrl ?? "?", topic: topic ?? "?")
     }
     
-    func displayName() -> String {
+    /// The custom display name if set, otherwise server/topic, or only the topic when `showServer` is false.
+    func displayName(showServer: Bool = true) -> String {
         if let customDisplayName = customDisplayName, !customDisplayName.isEmpty {
             return customDisplayName
         }
-        return topicShortUrl(baseUrl: baseUrl ?? "?", topic: topic ?? "?")
+        return showServer ? topicShortUrl(baseUrl: baseUrl ?? "?", topic: topic ?? "?") : topicName()
     }
     
     func topicName() -> String {
