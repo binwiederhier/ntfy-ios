@@ -8,3 +8,4 @@ build/
 *.xcuserstate
 .swiftpm/
 *.xcresult
+.mtls-test-server/

@@ -38,13 +38,16 @@ struct ActionExecutor {
         if !["GET", "HEAD"].contains(method) {
             request.httpBody = body.data(using: .utf8)
         }
-        URLSession.shared.dataTask(with: request) { (data, response, error) in
+        let session = ApiService.newSession(configuration: .default)
+        session.dataTask(with: request) { (_, response, error) in
             guard error == nil else {
                 Log.e(self.tag, "Error performing HTTP \(method)", error!)
                 return
             }
             Log.d(self.tag, "HTTP \(method) succeeded", response)
         }.resume()
+        // A session of its own per action, unlike URLSession.shared, so it is released when done.
+        session.finishTasksAndInvalidate()
     }
     
     private static func open(url: URL) {
