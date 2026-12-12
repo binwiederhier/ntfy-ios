@@ -8,8 +8,9 @@ import CoreData
 
 class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
     private let tag = "AppDelegate"
-    private let pollTopic = "~poll" // See ntfy server if ever changed
-    
+    // Main queue only
+    private var pollAllWaiters: [(Bool) -> Void] = []
+
     // Implements navigation from notifications, see https://stackoverflow.com/a/70731861/1440785
     @Published var selectedBaseUrl: String? = nil
     @Published private(set) var criticalAlertSetting: UNNotificationSetting = .notSupported
@@ -23,6 +24,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         // Register app permissions for push notifications
         UNUserNotificationCenter.current().delegate = self
         Messaging.messaging().delegate = self
+        DeviceRegistrar.shared.pollAllHandler = { [weak self] in
+            self?.pollAll { _ in }
+        }
         requestNotificationAuthorization()
         
         // Register too receive remote notifications
@@ -94,24 +98,59 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         }
     }
     
-    /// Executed when a background notification arrives on the "~poll" topic. This is used to trigger polling of local topics.
+    /// Executed when a background notification arrives: `register_request` re-registers the device, `poll_request`
+    /// with `poll_scope: "all"` (token delivery) or a push on the "~poll" topic (FCM topics) polls all subscriptions.
+    /// Alert pushes and `poll_request` with a `poll_id` are handled by the NSE.
     /// See https://developer.apple.com/documentation/usernotifications/setting_up_a_remote_notification_server/pushing_background_updates_to_your_app
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable : Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         Log.d(tag, "Background notification received", userInfo)
-        
-        // Exit out early if this message is not expected
-        let topic = userInfo["topic"] as? String ?? ""
-        if topic != pollTopic {
-            completionHandler(.noData)
+
+        // Re-register if the server asks for it (expiry, emergency hatch)
+        let event = userInfo["event"] as? String
+        if event == DeviceRegistrar.registerRequestEvent {
+            DeviceRegistrar.shared.registerRequested {
+                completionHandler(.noData)
+            }
             return
         }
 
-        // Poll and show new messages as notifications
+        // Exit out early if this message is not expected
+        let topic = userInfo["topic"] as? String ?? ""
+        let pollScope = userInfo[DeviceRegistrar.pollScopeKey] as? String
+        let pollsAll = topic == DeviceRegistrar.pollTopic
+            || (event == DeviceRegistrar.pollRequestEvent && pollScope == DeviceRegistrar.pollScopeAll)
+        guard pollsAll else {
+            completionHandler(.noData)
+            return
+        }
+        pollAll { didReceiveNewData in
+            completionHandler(didReceiveNewData ? .newData : .noData)
+        }
+    }
+
+    /// Polls all subscriptions since their lastNotificationId. New messages are shown as notifications unless
+    /// the app is active (the user sees them in the list). Calls during a running poll share its result.
+    func pollAll(completionHandler: @escaping (Bool) -> Void) {
+        DispatchQueue.main.async {
+            self.pollAllWaiters.append(completionHandler)
+            guard self.pollAllWaiters.count == 1 else {
+                return
+            }
+            let notify = UIApplication.shared.applicationState != .active
+            self.pollAllSubscriptions(notify: notify) { didReceiveNewData in
+                let waiters = self.pollAllWaiters
+                self.pollAllWaiters = []
+                waiters.forEach { $0(didReceiveNewData) }
+            }
+        }
+    }
+
+    private func pollAllSubscriptions(notify: Bool, completionHandler: @escaping (Bool) -> Void) {
         let store = Store.shared
         let subscriptionManager = SubscriptionManager(store: store)
         let subscriptions = store.getSubscriptions() ?? []
         guard !subscriptions.isEmpty else {
-            completionHandler(.noData)
+            completionHandler(false)
             return
         }
 
@@ -131,13 +170,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
                         didReceiveNewData = true
                     }
                 }
+                guard notify else {
+                    group.leave()
+                    return
+                }
                 self.showNotificationsSequentially(baseUrl: baseUrl, messages: messages) {
                     group.leave()
                 }
             }
         }
         group.notify(queue: .main) {
-            completionHandler(didReceiveNewData ? .newData : .noData)
+            completionHandler(resultQueue.sync { didReceiveNewData })
         }
     }
     
