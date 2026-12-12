@@ -32,7 +32,7 @@ struct DeviceState: Codable, Equatable {
 }
 
 enum RegistrationPlan: Equatable {
-    case none
+    case skip
     case register
     case delete(id: String)
 }
@@ -155,7 +155,7 @@ final class DeviceRegistrar {
         let user = store.getBasicUser(baseUrl: Config.appBaseUrl)
         let fingerprint = DeviceRegistrar.fingerprint(request, authorization: user?.toHeader())
         switch DeviceRegistrar.plan(request: request, state: state, fingerprint: fingerprint, now: Date(), force: force) {
-        case .none:
+        case .skip:
             finish()
         case .register:
             inFlight = true
@@ -296,7 +296,7 @@ final class DeviceRegistrar {
 
     private func currentSubscriptions() -> [DeviceSubscription] {
         store.context.performAndWait {
-            (store.getSubscriptions() ?? []).compactMap { subscription in
+            (store.getSubscriptions() ?? []).compactMap { subscription -> DeviceSubscription? in
                 guard let baseUrl = subscription.baseUrl, let topic = subscription.topic else {
                     return nil
                 }
@@ -349,7 +349,7 @@ extension DeviceRegistrar {
             if let id = state.id {
                 return .delete(id: id)
             }
-            return .none
+            return .skip
         }
         if force || state.fingerprint != fingerprint {
             return .register
@@ -357,7 +357,7 @@ extension DeviceRegistrar {
         guard let lastRegisteredAt = state.lastRegisteredAt else {
             return .register
         }
-        return now.timeIntervalSince(lastRegisteredAt) >= state.refreshInterval ? .register : .none
+        return now.timeIntervalSince(lastRegisteredAt) >= state.refreshInterval ? .register : .skip
     }
 
     /// The switching rules: 200 `fcm_topics: false` leaves FCM topics once; `true` or 404 stays on (or rejoins)

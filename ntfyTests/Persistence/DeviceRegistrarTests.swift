@@ -99,7 +99,7 @@ struct DeviceRegistrarTests {
         state.fingerprint = fp
         state.lastRegisteredAt = now.addingTimeInterval(-3600)
         state.refreshInterval = 86400
-        #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: false) == .none)
+        #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: false) == .skip)
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: true) == .register)
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: "changed", now: now, force: false) == .register)
     }
@@ -118,7 +118,7 @@ struct DeviceRegistrarTests {
         let req = request(topics: [])
         let fp = DeviceRegistrar.fingerprint(req, authorization: nil)
         var state = DeviceState()
-        #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: true) == .none)
+        #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: true) == .skip)
         state.id = "d_x"
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: false) == .delete(id: "d_x"))
     }
@@ -162,9 +162,9 @@ struct DeviceRegistrarTests {
     }
 
     @Test func refreshIntervalFromServerWithDefaultFallback() {
-        let (custom, _) = DeviceRegistrar.decide(.registered(response(fcmTopics: false, refreshInterval: 600)), state: DeviceState(), fingerprint: "fp", now: now)
+        let custom = DeviceRegistrar.decide(.registered(response(fcmTopics: false, refreshInterval: 600)), state: DeviceState(), fingerprint: "fp", now: now).0
         #expect(custom.refreshInterval == 600)
-        let (fallback, _) = DeviceRegistrar.decide(.registered(response(fcmTopics: false, refreshInterval: 0)), state: DeviceState(), fingerprint: "fp", now: now)
+        let fallback = DeviceRegistrar.decide(.registered(response(fcmTopics: false, refreshInterval: 0)), state: DeviceState(), fingerprint: "fp", now: now).0
         #expect(fallback.refreshInterval == DeviceRegistrar.defaultRefreshInterval)
     }
 
