@@ -33,10 +33,51 @@ struct StoreTests {
     @Test func savingSameMessageTwiceDoesNotDuplicate() throws {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
         store.save(notificationFromMessage: message("a"), withSubscription: subscription)
-        store.save(notificationsFromMessages: [message("a"), message("b")], withSubscription: subscription)
+        store.save(polledMessages: [message("a"), message("b")], withSubscription: subscription)
 
         #expect(subscription.notificationCount() == 2)
         #expect(subscription.lastNotificationId == "b")
+    }
+
+    /// A push for B must not move the poll cursor, or the next poll skips an A whose push was dropped.
+    @Test func pushedMessagesDoNotMoveLastNotificationId() {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(polledMessages: [message("a")], withSubscription: subscription)
+        #expect(subscription.lastNotificationId == "a")
+
+        store.save(notificationFromMessage: message("c"), withSubscription: subscription)
+        #expect(store.save(notificationFromMessage: message("d"), baseUrl: "https://example.com", topic: "alerts"))
+
+        #expect(subscription.notificationCount() == 3)
+        #expect(subscription.lastNotificationId == "a")
+    }
+
+    @Test func pushedMessageLeavesUnpolledSubscriptionWithoutLastNotificationId() {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        #expect(store.save(notificationFromMessage: message("a"), baseUrl: "https://example.com", topic: "alerts"))
+        #expect(subscription.lastNotificationId == nil)
+    }
+
+    @Test func polledMessagesMoveLastNotificationIdEvenIfAlreadyStored() {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        store.save(notificationFromMessage: message("b"), withSubscription: subscription)
+
+        let saved = store.save(polledMessages: [message("a"), message("b")], withSubscription: subscription)
+        #expect(saved.isEmpty)
+        #expect(subscription.lastNotificationId == "b")
+    }
+
+    /// Pushes no longer move the cursor, so polls return messages a push already stored. Only the new ones
+    /// may be shown as notifications, or every poll after a push alerts twice.
+    @Test func polledMessagesReturnOnlyNewlyStoredMessages() {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("b"), withSubscription: subscription)
+
+        let saved = store.save(polledMessages: [message("a"), message("b"), message("c")], withSubscription: subscription)
+        #expect(saved.map(\.id) == ["a", "c"])
+        #expect(subscription.notificationCount() == 3)
+        #expect(subscription.lastNotificationId == "c")
     }
 
     @Test func saveByTopicRequiresExistingSubscription() {

@@ -2,7 +2,8 @@ import Foundation
 import FirebaseMessaging
 
 /// Manager to combine persisting a subscription to the data store and subscribing to Firebase.
-/// This is to centralize the logic in one place.
+/// This is to centralize the logic in one place. Once the app is on token delivery, subscribing no longer
+/// touches FCM topics; the device registration carries the new state instead.
 struct SubscriptionManager {
     private let tag = "SubscriptionManager"
     var store: Store
@@ -11,14 +12,17 @@ struct SubscriptionManager {
         let normalizedBaseUrl = normalizeBaseUrl(baseUrl)
         let firebaseTopicName = firebaseTopic(baseUrl: normalizedBaseUrl, topic: topic)
         Log.d(tag, "Subscribing to \(topicUrl(baseUrl: normalizedBaseUrl, topic: topic))")
-        Messaging.messaging().subscribe(toTopic: firebaseTopicName) { error in
-            if let error {
-                Log.e(tag, "Firebase subscribe failed for \(firebaseTopicName)", error)
-            } else {
-                Log.d(tag, "Firebase subscribe succeeded for \(firebaseTopicName)")
+        if DeviceRegistrar.shared.usesFcmTopics {
+            Messaging.messaging().subscribe(toTopic: firebaseTopicName) { error in
+                if let error {
+                    Log.e(tag, "Firebase subscribe failed for \(firebaseTopicName)", error)
+                } else {
+                    Log.d(tag, "Firebase subscribe succeeded for \(firebaseTopicName)")
+                }
             }
         }
         let subscription = store.saveSubscription(baseUrl: normalizedBaseUrl, topic: topic)
+        DeviceRegistrar.shared.stateChanged()
         // subscribe() runs on a background queue; a Subscription can only be read on its context's (main) queue.
         store.context.perform { poll(subscription) }
     }
@@ -26,6 +30,8 @@ struct SubscriptionManager {
     func unsubscribe(_ subscription: Subscription) {
         Log.d(tag, "Unsubscribing from \(subscription.urlString())")
         DispatchQueue.main.async {
+            // Unsubscribe from the FCM topic even on token delivery: if leaving all FCM topics failed earlier,
+            // the retry on launch only sees the remaining subscriptions and would leave this one behind.
             if let baseUrl = subscription.baseUrl, let topic = subscription.topic {
                 let firebaseTopicName = firebaseTopic(baseUrl: baseUrl, topic: topic)
                 Messaging.messaging().unsubscribe(fromTopic: firebaseTopicName) { error in
@@ -37,6 +43,7 @@ struct SubscriptionManager {
                 }
             }
             store.delete(subscription: subscription)
+            DeviceRegistrar.shared.stateChanged()
         }
     }
     
@@ -60,11 +67,11 @@ struct SubscriptionManager {
                 completionHandler([])
                 return
             }
-            Log.d(tag, "Polling success, \(messages.count) new message(s)", messages)
-            if !messages.isEmpty {
-                store.save(notificationsFromMessages: messages, withSubscription: subscription)
-            }
-            completionHandler(messages)
+            // A push may have stored some of these already (pushes don't move the poll cursor), so only
+            // the newly stored ones are handed on to be shown.
+            let newMessages = store.save(polledMessages: messages, withSubscription: subscription)
+            Log.d(tag, "Polling success, \(messages.count) message(s), \(newMessages.count) new", newMessages)
+            completionHandler(newMessages)
         }
     }
 }

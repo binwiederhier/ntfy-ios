@@ -45,10 +45,12 @@ struct SettingsView: View {
                 selectedUser: dialog.user,
                 onSave: { baseUrl, username, password in
                     store.saveUser(baseUrl: baseUrl, username: username, password: password)
+                    DeviceRegistrar.shared.stateChanged() // Credentials are part of the registration
                     userDialog = nil
                 },
                 onDelete: { user in
                     store.delete(user: user)
+                    DeviceRegistrar.shared.stateChanged()
                     userDialog = nil
                 },
                 onCancel: {
