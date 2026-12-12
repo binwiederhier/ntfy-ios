@@ -112,6 +112,76 @@ class ApiService {
         }.resume()
     }
 
+    /// Registers the device's full state with the app server (POST /v1/devices). A 404 means an old
+    /// server without token delivery; everything else but a 2xx is a failure to retry.
+    func registerDevice(_ registration: DeviceRegistrationRequest, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
+        guard let url = URL(string: devicesUrl(baseUrl: Config.appBaseUrl)) else {
+            completionHandler(.failed("bad URL"))
+            return
+        }
+        var request = newRequest(url: url, user: user)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            request.httpBody = try JSONEncoder().encode(registration)
+        } catch {
+            completionHandler(.failed("cannot encode registration: \(error)"))
+            return
+        }
+        Log.d(tag, "Registering device with \(registration.topics.count) topic(s) at \(url), user \(user?.username ?? "anonymous")")
+        newSession(timeout: 30).dataTask(with: request) { (data, response, error) in
+            if let error {
+                completionHandler(.failed(error.localizedDescription))
+                return
+            }
+            guard let httpResponse = response as? HTTPURLResponse else {
+                completionHandler(.failed("no HTTP response"))
+                return
+            }
+            if httpResponse.statusCode == 404 {
+                completionHandler(.notFound)
+                return
+            }
+            guard (200..<300).contains(httpResponse.statusCode), let data else {
+                completionHandler(.failed("HTTP \(httpResponse.statusCode)"))
+                return
+            }
+            do {
+                completionHandler(.registered(try JSONDecoder().decode(DeviceRegistrationResponse.self, from: data)))
+            } catch {
+                completionHandler(.failed("cannot decode registration response: \(error)"))
+            }
+        }.resume()
+    }
+
+    /// Deletes the device's registration (DELETE /v1/devices/<id>), when no subscriptions are left.
+    func deleteDevice(id: String, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
+        guard let url = URL(string: "\(devicesUrl(baseUrl: Config.appBaseUrl))/\(id)") else {
+            completionHandler(.failed("bad URL"))
+            return
+        }
+        var request = newRequest(url: url, user: user)
+        request.httpMethod = "DELETE"
+        Log.d(tag, "Deleting device registration at \(devicesUrl(baseUrl: Config.appBaseUrl))")
+        newSession(timeout: 30).dataTask(with: request) { (_, response, error) in
+            if let error {
+                completionHandler(.failed(error.localizedDescription))
+                return
+            }
+            guard let httpResponse = response as? HTTPURLResponse else {
+                completionHandler(.failed("no HTTP response"))
+                return
+            }
+            if httpResponse.statusCode == 404 {
+                completionHandler(.notFound)
+            } else if (200..<300).contains(httpResponse.statusCode) {
+                completionHandler(.deleted)
+            } else {
+                completionHandler(.failed("HTTP \(httpResponse.statusCode)"))
+            }
+        }.resume()
+    }
+
     private func fetchJsonData<T: Decodable>(urlString: String, user: BasicUser?, completionHandler: @escaping ([T]?, Error?) -> ()) {
         guard let url = URL(string: urlString) else {
             completionHandler(nil, URLError(.badURL))
@@ -198,4 +268,86 @@ struct AuthCheckResponse: Codable {
         self.http = try container.decodeIfPresent(Int.self, forKey: .http)
         self.error = try container.decodeIfPresent(String.self, forKey: .error)
     }
+}
+
+/// Full device state for POST /v1/devices. A nil `id` is omitted (first registration).
+struct DeviceRegistrationRequest: Encodable, Equatable {
+    var id: String?
+    let fcmToken: String
+    let platform: String
+    let version: String
+    let mutedUntil: Int64
+    let topics: [DeviceTopic]
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case fcmToken = "fcm_token"
+        case platform
+        case version
+        case mutedUntil = "muted_until"
+        case topics
+    }
+}
+
+/// One registered topic: the topic name for the app server, `sha256(baseUrl/topic)` for other servers.
+struct DeviceTopic: Encodable, Equatable {
+    let topic: String
+    let mutedUntil: Int64
+    let minPriority: Int
+
+    enum CodingKeys: String, CodingKey {
+        case topic
+        case mutedUntil = "muted_until"
+        case minPriority = "min_priority"
+    }
+}
+
+struct DeviceRejectedTopic: Decodable, Equatable {
+    let topic: String
+    let code: Int
+}
+
+struct DeviceRegistrationResponse: Decodable, Equatable {
+    let success: Bool
+    let id: String?
+    /// false: token sends are on, leave FCM topics; true: stay on (or rejoin) FCM topics (emergency hatch)
+    let fcmTopics: Bool
+    let rejected: [DeviceRejectedTopic]
+    /// Seconds; 0 if the server sent none
+    let refreshInterval: Int
+
+    enum CodingKeys: String, CodingKey {
+        case success
+        case id
+        case fcmTopics = "fcm_topics"
+        case rejected
+        case refreshInterval = "refresh_interval"
+    }
+
+    init(success: Bool, id: String?, fcmTopics: Bool, rejected: [DeviceRejectedTopic], refreshInterval: Int) {
+        self.success = success
+        self.id = id
+        self.fcmTopics = fcmTopics
+        self.rejected = rejected
+        self.refreshInterval = refreshInterval
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        success = try container.decodeIfPresent(Bool.self, forKey: .success) ?? false
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        // Missing means a server that doesn't know token delivery: stay on FCM topics, never leave them by accident
+        fcmTopics = try container.decodeIfPresent(Bool.self, forKey: .fcmTopics) ?? true
+        rejected = try container.decodeIfPresent([DeviceRejectedTopic].self, forKey: .rejected) ?? []
+        refreshInterval = try container.decodeIfPresent(Int.self, forKey: .refreshInterval) ?? 0
+    }
+}
+
+enum DeviceRegistrationOutcome {
+    case registered(DeviceRegistrationResponse)
+    case deleted
+    /// Old server without /v1/devices (or an unknown device id on delete)
+    case notFound
+    /// Network error, 429, 5xx, 401, ...: nothing changes, retry with jitter
+    case failed(String)
 }
