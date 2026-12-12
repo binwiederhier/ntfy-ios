@@ -240,36 +240,14 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
 }
 
 extension AppDelegate: MessagingDelegate {
+    /// Firebase calls this on every launch and whenever the token changes. The registrar re-subscribes FCM topics
+    /// while the app is still on them (as before token delivery), and registers the token if needed.
     func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
-        if let fcmToken = fcmToken, !fcmToken.isEmpty {
-            Log.d(tag, "Firebase token received: \(fcmToken.prefix(12))...")
-        } else {
+        guard let fcmToken = fcmToken, !fcmToken.isEmpty else {
             Log.w(tag, "Firebase token missing")
+            return
         }
-        
-        // Subscribe to ~poll topic
-        Messaging.messaging().subscribe(toTopic: pollTopic) { error in
-            if let error {
-                Log.e(self.tag, "Firebase subscribe failed for \(self.pollTopic)", error)
-            } else {
-                Log.d(self.tag, "Firebase subscribe succeeded for \(self.pollTopic)")
-            }
-        }
-        
-        // Re-subscribe to Firebase for all topics
-        let store = Store.shared
-        store.getSubscriptions()?.forEach{ subscription in
-            if let baseUrl = subscription.baseUrl, let topic = subscription.topic {
-                let firebaseTopicName = firebaseTopic(baseUrl: baseUrl, topic: topic)
-                Log.d(tag, "Re-subscribing to topic \(baseUrl)/\(topic)")
-                Messaging.messaging().subscribe(toTopic: firebaseTopicName) { error in
-                    if let error {
-                        Log.e(self.tag, "Firebase subscribe failed for \(firebaseTopicName)", error)
-                    } else {
-                        Log.d(self.tag, "Firebase subscribe succeeded for \(firebaseTopicName)")
-                    }
-                }
-            }
-        }
+        Log.d(tag, "Firebase token received: \(fcmToken.prefix(12))...")
+        DeviceRegistrar.shared.tokenReceived(fcmToken)
     }
 }
