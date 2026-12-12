@@ -195,8 +195,17 @@ class Store: ObservableObject {
     
     // MARK: Notifications
     
+    /// Saves a pushed message. Pushes never move `lastNotificationId` (the poll's `since`): a push for B
+    /// must not make the next poll skip an A whose push was dropped. Only polls move it.
     func save(notificationFromMessage message: Message, withSubscription subscription: Subscription) {
-        save(notificationsFromMessages: [message], withSubscription: subscription)
+        context.performAndWait {
+            do {
+                _ = try saveNotifications([message], withSubscription: subscription, movesPollCursor: false)
+            } catch let error {
+                Log.w(Store.tag, "Cannot store notification (fromMessage)", error)
+                rollbackAndRefresh()
+            }
+        }
     }
 
     func save(notificationFromMessage message: Message, baseUrl: String, topic: String) -> Bool {
@@ -206,7 +215,7 @@ class Store: ObservableObject {
                 guard let subscription = try fetchSubscription(baseUrl: baseUrl, topic: topic) else {
                     return
                 }
-                try saveNotifications([message], withSubscription: subscription)
+                _ = try saveNotifications([message], withSubscription: subscription, movesPollCursor: false)
                 didSave = true
             } catch let error {
                 Log.w(Store.tag, "Cannot store notifications (fromMessages)", error)
@@ -216,17 +225,22 @@ class Store: ObservableObject {
         return didSave
     }
 
-    func save(notificationsFromMessages messages: [Message], withSubscription subscription: Subscription) {
-        guard !messages.isEmpty else { return }
+    /// Saves the result of a poll and moves `lastNotificationId` to its last message. Returns only the
+    /// messages that were not stored yet (e.g. by a push), so callers notify for those alone.
+    @discardableResult
+    func save(polledMessages messages: [Message], withSubscription subscription: Subscription) -> [Message] {
+        guard !messages.isEmpty else { return [] }
 
+        var saved: [Message] = []
         context.performAndWait {
             do {
-                try saveNotifications(messages, withSubscription: subscription)
+                saved = try saveNotifications(messages, withSubscription: subscription, movesPollCursor: true)
             } catch let error {
                 Log.w(Store.tag, "Cannot store notifications (fromMessages)", error)
                 rollbackAndRefresh()
             }
         }
+        return saved
     }
     
     func delete(notification: Notification) {
@@ -490,7 +504,7 @@ class Store: ObservableObject {
         return try context.fetch(request).first
     }
 
-    private func saveNotifications(_ messages: [Message], withSubscription subscription: Subscription) throws {
+    private func saveNotifications(_ messages: [Message], withSubscription subscription: Subscription, movesPollCursor: Bool) throws -> [Message] {
         let ids = messages.map(\.id)
         let existingRequest = Notification.fetchRequest()
         existingRequest.predicate = NSPredicate(format: "id IN %@", ids)
@@ -499,11 +513,11 @@ class Store: ObservableObject {
         let newMessages = messages.filter { !existingIDs.contains($0.id) }
 
         guard !newMessages.isEmpty else {
-            if let lastMessage = messages.last {
+            if movesPollCursor, let lastMessage = messages.last {
                 subscription.lastNotificationId = lastMessage.id
                 try context.save()
             }
-            return
+            return []
         }
 
         for message in newMessages {
@@ -540,8 +554,11 @@ class Store: ObservableObject {
             subscription.addToNotifications(notification)
             Log.d(Store.tag, "Storing notification with ID \(notification.id ?? "<unknown>")")
         }
-        subscription.lastNotificationId = messages.last?.id
+        if movesPollCursor {
+            subscription.lastNotificationId = messages.last?.id
+        }
         try context.save()
+        return newMessages
     }
 
     private func deleteAttachmentLocalFile(for notification: Notification) {

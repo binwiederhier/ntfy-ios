@@ -60,11 +60,11 @@ struct SubscriptionManager {
                 completionHandler([])
                 return
             }
-            Log.d(tag, "Polling success, \(messages.count) new message(s)", messages)
-            if !messages.isEmpty {
-                store.save(notificationsFromMessages: messages, withSubscription: subscription)
-            }
-            completionHandler(messages)
+            // A push may have stored some of these already (pushes don't move the poll cursor), so only
+            // the newly stored ones are handed on to be shown.
+            let newMessages = store.save(polledMessages: messages, withSubscription: subscription)
+            Log.d(tag, "Polling success, \(messages.count) message(s), \(newMessages.count) new", newMessages)
+            completionHandler(newMessages)
         }
     }
 }
