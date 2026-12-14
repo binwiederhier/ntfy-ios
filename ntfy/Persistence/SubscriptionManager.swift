@@ -21,6 +21,51 @@ struct SubscriptionManager {
         let subscription = store.saveSubscription(baseUrl: normalizedBaseUrl, topic: topic)
         // subscribe() runs on a background queue; a Subscription can only be read on its context's (main) queue.
         store.context.perform { poll(subscription) }
+        refreshUpstreamTopicKey(baseUrl: normalizedBaseUrl)
+    }
+
+    /// Fetches the upstream topic key of a server and, if it changed, moves all subscriptions of that
+    /// server from the old Firebase topic to the new one. Servers with the same base URL and topic share
+    /// the upstream topic unless they set upstream-topic-key (see ntfy#2275).
+    func refreshUpstreamTopicKey(baseUrl: String) {
+        let normalizedBaseUrl = normalizeBaseUrl(baseUrl)
+        if normalizedBaseUrl == normalizeBaseUrl(Config.appBaseUrl) {
+            return
+        }
+        let user = store.getBasicUser(baseUrl: normalizedBaseUrl)
+        ApiService.shared.fetchUpstreamTopicKey(baseUrl: normalizedBaseUrl, user: user) { key, error in
+            guard let key else {
+                Log.w(tag, "Cannot fetch upstream topic key of \(normalizedBaseUrl), keeping the cached one", error)
+                return
+            }
+            let oldKey = Store.getUpstreamTopicKey(baseUrl: normalizedBaseUrl) ?? ""
+            if key == oldKey {
+                return
+            }
+            Log.d(tag, "Upstream topic key of \(normalizedBaseUrl) changed, moving its Firebase topics")
+            Store.saveUpstreamTopicKey(baseUrl: normalizedBaseUrl, key: key)
+            store.context.perform {
+                let topics = (store.getSubscriptions() ?? [])
+                    .filter { $0.baseUrl.map(normalizeBaseUrl) == normalizedBaseUrl }
+                    .compactMap { $0.topic }
+                for topic in topics {
+                    let oldTopicName = firebaseTopic(baseUrl: normalizedBaseUrl, topic: topic, key: oldKey)
+                    let newTopicName = firebaseTopic(baseUrl: normalizedBaseUrl, topic: topic, key: key)
+                    Messaging.messaging().unsubscribe(fromTopic: oldTopicName) { error in
+                        if let error {
+                            Log.e(tag, "Firebase unsubscribe failed for \(oldTopicName)", error)
+                        }
+                    }
+                    Messaging.messaging().subscribe(toTopic: newTopicName) { error in
+                        if let error {
+                            Log.e(tag, "Firebase subscribe failed for \(newTopicName)", error)
+                        } else {
+                            Log.d(tag, "Firebase subscribe succeeded for \(newTopicName)")
+                        }
+                    }
+                }
+            }
+        }
     }
     
     func unsubscribe(_ subscription: Subscription) {
