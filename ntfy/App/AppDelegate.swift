@@ -11,14 +11,16 @@ import CoreData
 struct CriticalAlertsWarning {
     private var hasWarned = false
 
-    mutating func shouldWarn(isEnabled: Bool, status: UNAuthorizationStatus, isAuthorized: Bool) -> Bool {
+    mutating func shouldWarn(
+        isEnabled: Bool, status: UNAuthorizationStatus, isAuthorized: Bool, isPresenting: Bool
+    ) -> Bool {
         // With all notifications off, iOS still reports critical alerts as enabled
         if isAuthorized && status != .denied {
             hasWarned = false
             return false
         }
         // While the status is undetermined, the iOS permission prompt is still on screen
-        guard isEnabled, status != .notDetermined, !hasWarned else {
+        guard isEnabled, status != .notDetermined, !isPresenting, !hasWarned else {
             return false
         }
         hasWarned = true
@@ -53,6 +55,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         return true
     }
 
+    /// Showing an alert from MainView closes any open sheet, losing what the user typed.
+    private var isPresentingScreen: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .contains { $0.rootViewController?.presentedViewController != nil }
+    }
+
     func refreshNotificationSettings(completion: (() -> Void)? = nil) {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let isAuthorized = settings.criticalAlertSetting == .enabled
@@ -62,7 +72,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
                 if self.criticalAlertsWarning.shouldWarn(
                     isEnabled: Store.shared.hasCriticalAlertsEnabled(),
                     status: settings.authorizationStatus,
-                    isAuthorized: isAuthorized
+                    isAuthorized: isAuthorized,
+                    isPresenting: self.isPresentingScreen
                 ) {
                     self.showingCriticalAlertsWarning = true
                 }
