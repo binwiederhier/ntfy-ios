@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 
 struct MainView: View {
+    @EnvironmentObject private var delegate: AppDelegate
+
     var body: some View {
         TabView {
             SubscriptionListView()
@@ -14,6 +16,14 @@ struct MainView: View {
                     Image(systemName: "gearshape.fill")
                     Text("Settings")
                 }
+        }
+        .alert("Enable Critical Alerts", isPresented: $delegate.showingCriticalAlertsWarning) {
+            Button("Open Notification Settings") {
+                delegate.openNotificationSettings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Critical alerts are on, but iOS is not allowing them. You can enable them in the iOS notification settings for ntfy.")
         }
     }
 }

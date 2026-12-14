@@ -6,6 +6,26 @@ import FirebaseCore
 import FirebaseMessaging
 import CoreData
 
+/// Decides when to tell the user that critical alerts are on but iOS won't allow them: once per app run, and again
+/// if the permission was restored in between.
+struct CriticalAlertsWarning {
+    private var hasWarned = false
+
+    mutating func shouldWarn(isEnabled: Bool, status: UNAuthorizationStatus, isAuthorized: Bool) -> Bool {
+        // With all notifications off, iOS still reports critical alerts as enabled
+        if isAuthorized && status != .denied {
+            hasWarned = false
+            return false
+        }
+        // While the status is undetermined, the iOS permission prompt is still on screen
+        guard isEnabled, status != .notDetermined, !hasWarned else {
+            return false
+        }
+        hasWarned = true
+        return true
+    }
+}
+
 class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
     private let tag = "AppDelegate"
     private let pollTopic = "~poll" // See ntfy server if ever changed
@@ -13,6 +33,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
     // Implements navigation from notifications, see https://stackoverflow.com/a/70731861/1440785
     @Published var selectedBaseUrl: String? = nil
     @Published private(set) var criticalAlertSetting: UNNotificationSetting = .notSupported
+    @Published var showingCriticalAlertsWarning = false
+    private var criticalAlertsWarning = CriticalAlertsWarning()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         Log.d(tag, "Launching AppDelegate")
@@ -37,6 +59,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
             DispatchQueue.main.async {
                 self.criticalAlertSetting = settings.criticalAlertSetting
                 Store.saveCriticalAlertsAuthorized(isAuthorized)
+                if self.criticalAlertsWarning.shouldWarn(
+                    isEnabled: Store.shared.hasCriticalAlertsEnabled(),
+                    status: settings.authorizationStatus,
+                    isAuthorized: isAuthorized
+                ) {
+                    self.showingCriticalAlertsWarning = true
+                }
                 completion?()
             }
         }

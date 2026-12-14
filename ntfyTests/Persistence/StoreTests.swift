@@ -125,6 +125,22 @@ struct StoreTests {
         #expect(store.criticalAlertsEnabled(baseUrl: "https://example.com", topic: "missing") == global)
     }
 
+    @Test(arguments: [
+        (false, [], false),
+        (true, [], true),
+        (false, [.useGlobal, .off], false),
+        (false, [.off, .on], true),
+        (true, [.off], true)
+    ] as [(Bool, [CriticalAlertsSetting], Bool)])
+    func hasCriticalAlertsEnabledChecksGlobalAndTopics(global: Bool, settings: [CriticalAlertsSetting], want: Bool) {
+        store.saveCriticalAlertsEnabled(global)
+        for (index, setting) in settings.enumerated() {
+            let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "topic-\(index)")
+            store.updateSubscription(subscription: subscription, criticalAlerts: setting)
+        }
+        #expect(store.hasCriticalAlertsEnabled() == want)
+    }
+
     @Test func updateSubscriptionPersistsCriticalAlerts() throws {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
         store.updateSubscription(subscription: subscription, criticalAlerts: .off)
