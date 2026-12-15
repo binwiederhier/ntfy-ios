@@ -23,8 +23,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         // Register app permissions for push notifications
         UNUserNotificationCenter.current().delegate = self
         Messaging.messaging().delegate = self
-        requestStandardNotificationAuthorization()
-        refreshNotificationSettings()
+        requestNotificationAuthorization()
         
         // Register too receive remote notifications
         application.registerForRemoteNotifications()
@@ -82,13 +81,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
     }
 
-    private func requestStandardNotificationAuthorization() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { success, error in
-            guard success else {
+    /// Asking for critical alert permission up front only lets ntfy use them; nothing is critical until the user
+    /// turns the setting on, globally or per topic.
+    private func requestNotificationAuthorization() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound, .criticalAlert]) { success, error in
+            if success {
+                Log.d(self.tag, "Successfully registered for local push notifications")
+            } else {
                 Log.e(self.tag, "Failed to register for local push notifications", error)
-                return
             }
-            Log.d(self.tag, "Successfully registered for local push notifications")
+            self.refreshNotificationSettings()
         }
     }
     

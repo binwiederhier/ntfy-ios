@@ -22,7 +22,7 @@ This document is to keep track of the feature parity between the iOS and Android
 | Logging                               | :x:                | :white_check_mark: | Not yet implemented                                                                                           |
 | Share to topic                        | :x:                | :white_check_mark: | Not yet implemented                                                                                           |
 | Display names                         | :white_check_mark: | :white_check_mark: | Rename from the topic menu                                                                                    |
-| Max priority breakthrough (opt-in)    | :white_check_mark: | :white_check_mark: | iOS: critical alerts, global toggle plus per-topic override. Android: "Keep alerting" (insistent)            |
+| Max priority critical alerts (opt-in) | :white_check_mark: | :white_check_mark: | iOS: critical alerts, global toggle plus per-topic override. Android: "Keep alerting" (insistent)            |
 | Custom headers                        | :white_check_mark: | :white_check_mark: | Per server, sent with every request to it, attachments included                                               |
 
 [ios_filtering]: https://developer.apple.com/documentation/bundleresources/entitlements/com_apple_developer_usernotifications_filtering
