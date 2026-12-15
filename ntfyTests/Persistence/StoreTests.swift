@@ -86,12 +86,21 @@ struct StoreTests {
         ("", nil),
         ("   ", nil),
         (nil, nil),
+        ("example.com/garage", nil),
+        (" example.com/garage ", nil),
+        ("example.com/garage door", "example.com/garage door")
     ] as [(String?, String?)])
     func updateSubscriptionNormalizesDisplayName(input: String?, want: String?) {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "garage")
         subscription.customDisplayName = "old"
         store.updateSubscription(subscription: subscription, displayName: input)
         #expect(subscription.customDisplayName == want)
+    }
+
+    @Test func updateSubscriptionStoresNoNameForEditPastTheCapOfALongDefault() {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: String(repeating: "t", count: 60))
+        store.updateSubscription(subscription: subscription, displayName: subscription.defaultDisplayName() + "x")
+        #expect(subscription.customDisplayName == nil)
     }
 
     @Test func updateSubscriptionPersistsDisplayName() throws {

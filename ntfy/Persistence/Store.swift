@@ -132,11 +132,11 @@ class Store: ObservableObject {
     }
 
     func updateSubscription(subscription: Subscription, displayName: String?) {
-        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = displayName.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
         context.performAndWait {
             do {
-                if let trimmed = trimmed, !trimmed.isEmpty {
-                    subscription.customDisplayName = String(trimmed.prefix(64))
+                if let name = name, !name.isEmpty, name != String(subscription.defaultDisplayName().prefix(64)) {
+                    subscription.customDisplayName = name
                 } else {
                     subscription.customDisplayName = nil
                 }
