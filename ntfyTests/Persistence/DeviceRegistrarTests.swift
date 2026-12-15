@@ -6,20 +6,37 @@ struct DeviceRegistrarTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let selfHosted = "https://ntfy.example.com"
 
-    private func request(topics: [String] = ["alerts"], token: String = "tok1", id: String? = nil) -> DeviceRegistrationRequest {
+    private func request(topics: [String] = ["alerts"], token: String = "tok1", id: String? = nil, delivery: FcmDelivery = .topic) -> DeviceRegistrationRequest {
         DeviceRegistrar.makeRequest(
             subscriptions: topics.map { DeviceSubscription(baseUrl: Config.appBaseUrl, topic: $0) },
             id: id,
             fcmToken: token,
-            version: "1.10.0"
+            version: "1.10.0",
+            delivery: delivery
         )
     }
 
-    private func response(id: String = "d_new", fcmTopics: Bool, refreshInterval: Int = 86400) -> DeviceRegistrationResponse {
-        DeviceRegistrationResponse(success: true, id: id, fcmTopics: fcmTopics, rejected: [], refreshInterval: refreshInterval)
+    private func registered(id: String = "d_new", wants: FcmDelivery) -> DeviceRegistrationOutcome {
+        .registered(DeviceRegistrationResponse(success: true, id: id, fcmDelivery: wants, rejected: []))
     }
 
-    // MARK: Request state
+    private func failed(status: Int? = nil, code: Int? = nil, retryAfter: TimeInterval? = nil) -> DeviceRegistrationOutcome {
+        .failed(DeviceRegistrationError(status: status, code: code, retryAfter: retryAfter, reason: "test"))
+    }
+
+    private func onToken(needsFcmUnsubscribe: Bool = false) -> DeviceState {
+        var state = DeviceState()
+        state.id = "d_x"
+        state.delivery = .token
+        state.needsFcmUnsubscribe = needsFcmUnsubscribe
+        return state
+    }
+
+    private func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState = DeviceState(), reported: FcmDelivery? = nil, alwaysToken: Bool = false) -> (DeviceState, SwitchActions) {
+        DeviceRegistrar.decide(outcome, state: state, reported: reported ?? state.delivery, alwaysToken: alwaysToken, fingerprint: "fp", now: now)
+    }
+
+    // MARK: Request and response
 
     @Test func requestUsesTopicNameForAppServerAndHashForSelfHosted() {
         let req = DeviceRegistrar.makeRequest(
@@ -29,15 +46,15 @@ struct DeviceRegistrarTests {
             ],
             id: "d_abc",
             fcmToken: "tok1",
-            version: "1.10.0"
+            version: "1.10.0",
+            delivery: .token
         )
         #expect(req.id == "d_abc")
         #expect(req.fcmToken == "tok1")
         #expect(req.platform == "ios")
         #expect(req.version == "1.10.0")
-        #expect(req.mutedUntil == 0)
+        #expect(req.fcmDelivery == .token)
         #expect(Set(req.topics.map(\.topic)) == ["alerts", topicHash(baseUrl: selfHosted, topic: "backups")])
-        #expect(req.topics.allSatisfy { $0.mutedUntil == 0 && $0.minPriority == 1 })
     }
 
     @Test func requestTopicsAreSortedAndDeduplicated() {
@@ -50,38 +67,53 @@ struct DeviceRegistrarTests {
         #expect(!json.contains("\"id\""))
         #expect(json.contains("\"fcm_token\":\"tok1\""))
         #expect(json.contains("\"platform\":\"ios\""))
-        #expect(json.contains("\"muted_until\":0"))
-        #expect(json.contains("\"min_priority\":1"))
+        #expect(json.contains("\"fcm_delivery\":\"topic\""))
+        #expect(json.contains("\"topics\":[{\"topic\":\"alerts\"}]"))
+        #expect(!json.contains("muted_until"))
+        #expect(!json.contains("min_priority"))
+        #expect(!json.contains("fcm_topics"))
 
-        let withId = try #require(String(data: try JSONEncoder().encode(request(id: "d_x")), encoding: .utf8))
+        let withId = try #require(String(data: try JSONEncoder().encode(request(id: "d_x", delivery: .token)), encoding: .utf8))
         #expect(withId.contains("\"id\":\"d_x\""))
+        #expect(withId.contains("\"fcm_delivery\":\"token\""))
     }
 
     @Test func responseDecodesContractFields() throws {
-        let json = #"{"success": true, "id": "d_8fJ2", "fcm_topics": false, "rejected": [{"topic": "x", "code": 40301}], "refresh_interval": 3600}"#
+        let json = #"{"success": true, "id": "d_8fJ2", "fcm_delivery": "token", "rejected": [{"topic": "x", "code": 40301}]}"#
         let resp = try JSONDecoder().decode(DeviceRegistrationResponse.self, from: Data(json.utf8))
         #expect(resp.id == "d_8fJ2")
-        #expect(resp.fcmTopics == false)
-        #expect(resp.rejected.count == 1)
-        #expect(resp.rejected.first?.topic == "x")
-        #expect(resp.rejected.first?.code == 40301)
-        #expect(resp.refreshInterval == 3600)
+        #expect(resp.fcmDelivery == .token)
+        #expect(resp.rejected == [DeviceRejectedTopic(topic: "x", code: 40301)])
     }
 
-    /// A response without fcm_topics must not take the app off FCM topics.
-    @Test func responseWithoutFcmTopicsStaysOnFcmTopics() throws {
-        let resp = try JSONDecoder().decode(DeviceRegistrationResponse.self, from: Data(#"{"success": true, "id": "d_1"}"#.utf8))
-        #expect(resp.fcmTopics == true)
+    /// A 200 without (or with an unknown) fcm_delivery counts as topic.
+    @Test(arguments: [#"{"success": true, "id": "d_1"}"#, #"{"success": true, "fcm_delivery": "carrier-pigeon"}"#])
+    func responseWithoutFcmDeliveryMeansTopic(json: String) throws {
+        let resp = try JSONDecoder().decode(DeviceRegistrationResponse.self, from: Data(json.utf8))
+        #expect(resp.fcmDelivery == .topic)
         #expect(resp.rejected.isEmpty)
+    }
+
+    @Test func retryAfterParsesSecondsAndHttpDate() {
+        #expect(DeviceRegistrationError.parseRetryAfter("120", now: now) == 120)
+        #expect(DeviceRegistrationError.parseRetryAfter(nil, now: now) == nil)
+        #expect(DeviceRegistrationError.parseRetryAfter("soon", now: now) == nil)
+        let later = now.addingTimeInterval(90)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        #expect(DeviceRegistrationError.parseRetryAfter(formatter.string(from: later), now: now) == 90)
     }
 
     // MARK: Fingerprint and plan
 
-    @Test func fingerprintIgnoresIdButNotTopicsTokenOrUser() {
+    @Test func fingerprintIgnoresIdButNotTopicsTokenDeliveryOrUser() {
         let base = DeviceRegistrar.fingerprint(request(), authorization: nil)
         #expect(base == DeviceRegistrar.fingerprint(request(id: "d_x"), authorization: nil))
         #expect(base != DeviceRegistrar.fingerprint(request(topics: ["other"]), authorization: nil))
         #expect(base != DeviceRegistrar.fingerprint(request(token: "tok2"), authorization: nil))
+        #expect(base != DeviceRegistrar.fingerprint(request(delivery: .token), authorization: nil))
         #expect(base != DeviceRegistrar.fingerprint(request(), authorization: "Basic abc"))
     }
 
@@ -91,26 +123,25 @@ struct DeviceRegistrarTests {
         #expect(DeviceRegistrar.plan(request: req, state: DeviceState(), fingerprint: fp, now: now, force: false) == .register)
     }
 
-    @Test func planSkipsUnchangedStateWithinRefreshInterval() {
+    @Test func planSkipsUnchangedStateWithinThreeHours() {
         let req = request()
         let fp = DeviceRegistrar.fingerprint(req, authorization: nil)
         var state = DeviceState()
         state.id = "d_x"
         state.fingerprint = fp
-        state.lastRegisteredAt = now.addingTimeInterval(-3600)
-        state.refreshInterval = 86400
+        state.lastRegisteredAt = now.addingTimeInterval(-2 * 3600)
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: false) == .skip)
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: true) == .register)
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: "changed", now: now, force: false) == .register)
     }
 
-    @Test func planRefreshesAfterRefreshInterval() {
+    @Test func planRefreshesAfterThreeHours() {
         let req = request()
         let fp = DeviceRegistrar.fingerprint(req, authorization: nil)
         var state = DeviceState()
         state.fingerprint = fp
-        state.refreshInterval = 3600
-        state.lastRegisteredAt = now.addingTimeInterval(-3600)
+        state.lastRegisteredAt = now.addingTimeInterval(-3 * 3600)
+        #expect(DeviceRegistrar.refreshInterval == 3 * 3600)
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: false) == .register)
     }
 
@@ -123,141 +154,220 @@ struct DeviceRegistrarTests {
         #expect(DeviceRegistrar.plan(request: req, state: state, fingerprint: fp, now: now, force: false) == .delete(id: "d_x"))
     }
 
-    // MARK: Switching
+    // MARK: Staying put
 
-    @Test func firstFcmTopicsFalseLeavesFcmTopicsAndPollsLater() {
-        let (state, actions) = DeviceRegistrar.decide(.registered(response(fcmTopics: false)), state: DeviceState(), fingerprint: "fp", now: now)
+    @Test func topicWhileOnTopicStays() {
+        let (state, actions) = decide(registered(wants: .topic))
         #expect(state.id == "d_new")
-        #expect(state.tokenDelivery)
-        #expect(!state.leftFcmTopics) // set only once the unsubscribe succeeded
+        #expect(state.delivery == .topic)
         #expect(state.fingerprint == "fp")
         #expect(state.lastRegisteredAt == now)
-        #expect(actions == SwitchActions(unsubscribeFcmTopics: true, subscribeFcmTopics: false, pollAllLater: true, retry: false))
-    }
-
-    @Test func fcmTopicsFalseAfterSwitchDoesNothingMore() {
-        var before = DeviceState()
-        before.id = "d_old"
-        before.tokenDelivery = true
-        before.leftFcmTopics = true
-        let (state, actions) = DeviceRegistrar.decide(.registered(response(id: "d_old", fcmTopics: false)), state: before, fingerprint: "fp", now: now)
-        #expect(state.tokenDelivery)
-        #expect(state.leftFcmTopics)
         #expect(actions == SwitchActions())
     }
 
-    @Test func fcmTopicsFalseRetriesFailedUnsubscribe() {
-        var before = DeviceState()
-        before.tokenDelivery = true
-        before.leftFcmTopics = false
-        let (_, actions) = DeviceRegistrar.decide(.registered(response(fcmTopics: false)), state: before, fingerprint: "fp", now: now)
-        #expect(actions.unsubscribeFcmTopics)
+    @Test func tokenWhileOnTokenDoesNothingMore() {
+        let (state, actions) = decide(registered(id: "d_x", wants: .token), state: onToken())
+        #expect(state.delivery == .token)
+        #expect(actions == SwitchActions())
+    }
+
+    @Test func tokenWhileOnTokenRetriesFailedUnsubscribe() {
+        let (state, actions) = decide(registered(id: "d_x", wants: .token), state: onToken(needsFcmUnsubscribe: true))
+        #expect(state.needsFcmUnsubscribe) // cleared only once the unsubscribe worked
+        #expect(actions == SwitchActions(unsubscribeFcmTopics: true))
     }
 
     @Test func alwaysStoresReturnedId() {
         var before = DeviceState()
         before.id = "d_expired"
-        let (state, _) = DeviceRegistrar.decide(.registered(response(id: "d_fresh", fcmTopics: false)), state: before, fingerprint: "fp", now: now)
+        let (state, _) = decide(registered(id: "d_fresh", wants: .topic), state: before)
         #expect(state.id == "d_fresh")
     }
 
-    @Test func refreshIntervalFromServerWithDefaultFallback() {
-        let custom = DeviceRegistrar.decide(.registered(response(fcmTopics: false, refreshInterval: 600)), state: DeviceState(), fingerprint: "fp", now: now).0
-        #expect(custom.refreshInterval == 600)
-        let fallback = DeviceRegistrar.decide(.registered(response(fcmTopics: false, refreshInterval: 0)), state: DeviceState(), fingerprint: "fp", now: now).0
-        #expect(fallback.refreshInterval == DeviceRegistrar.defaultRefreshInterval)
+    // MARK: Switch to token
+
+    /// Step 1: the server wants token, the app reports token first and stays on its FCM topics meanwhile.
+    @Test func tokenWhileOnTopicReportsTokenFirst() {
+        let (state, actions) = decide(registered(wants: .token))
+        #expect(state.delivery == .topic)
+        #expect(!state.needsFcmUnsubscribe)
+        #expect(actions == SwitchActions(report: .token))
     }
 
-    @Test func fcmTopicsTrueWhileOnFcmTopicsStays() {
-        let (state, actions) = DeviceRegistrar.decide(.registered(response(fcmTopics: true)), state: DeviceState(), fingerprint: "fp", now: now)
-        #expect(state.id == "d_new")
-        #expect(!state.tokenDelivery)
-        #expect(actions == SwitchActions())
+    /// Step 2: only after the 200 for `token` does the app leave its FCM topics, and polls a minute later.
+    @Test func tokenReportAcceptedLeavesFcmTopicsAndPollsLater() {
+        let (state, actions) = decide(registered(wants: .token), reported: .token)
+        #expect(state.delivery == .token)
+        #expect(state.needsFcmUnsubscribe)
+        #expect(actions == SwitchActions(unsubscribeFcmTopics: true, pollAllLater: true))
     }
 
-    /// Emergency hatch: a switched app rejoins its FCM topics and polls a minute later.
-    @Test func fcmTopicsTrueAfterSwitchRejoinsFcmTopics() {
-        var before = DeviceState()
-        before.id = "d_x"
-        before.tokenDelivery = true
-        before.leftFcmTopics = true
-        let (state, actions) = DeviceRegistrar.decide(.registered(response(id: "d_x", fcmTopics: true)), state: before, fingerprint: "fp", now: now)
-        #expect(!state.tokenDelivery)
-        #expect(!state.leftFcmTopics)
-        #expect(actions == SwitchActions(unsubscribeFcmTopics: false, subscribeFcmTopics: true, pollAllLater: true, retry: false))
+    @Test func tokenReportFailedStaysOnTopicAndRetries() {
+        let (state, actions) = decide(failed(status: 503), reported: .token)
+        #expect(state == DeviceState())
+        #expect(actions == SwitchActions(retry: true))
     }
 
-    @Test func notFoundStaysOnFcmTopicsAndWaitsForRefresh() {
-        let (state, actions) = DeviceRegistrar.decide(.notFound, state: DeviceState(), fingerprint: "fp", now: now)
-        #expect(!state.tokenDelivery)
-        #expect(state.id == nil)
+    @Test func tokenReportAnsweredWithTopicReportsTopicAgain() {
+        let (state, actions) = decide(registered(wants: .topic), reported: .token)
+        #expect(state.delivery == .topic)
+        #expect(actions == SwitchActions(report: .topic))
+    }
+
+    // MARK: Switch back to topic
+
+    @Test func topicWhileOnTokenSubscribesFirst() {
+        let (state, actions) = decide(registered(id: "d_x", wants: .topic), state: onToken())
+        #expect(state.delivery == .token) // until every subscribe worked
+        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test func subscribeSucceededReportsTopic() {
+        let (state, reportTopic) = DeviceRegistrar.afterFcmSubscribe(succeeded: true, state: onToken(needsFcmUnsubscribe: true))
+        #expect(reportTopic)
+        #expect(state.delivery == .topic)
+        #expect(!state.needsFcmUnsubscribe)
+    }
+
+    @Test func subscribeFailedStaysOnTokenAndRetriesNextTime() {
+        var before = onToken()
+        before.fingerprint = "fp"
+        before.lastRegisteredAt = now
+        let (state, reportTopic) = DeviceRegistrar.afterFcmSubscribe(succeeded: false, state: before)
+        #expect(!reportTopic)
+        #expect(state.delivery == .token)
+        #expect(state.fingerprint == nil) // so the next open registers (and tries again) even within 3h
+    }
+
+    // MARK: Failures
+
+    @Test(arguments: [404, 401])
+    func failureStatusOnTokenGoesBackToTopic(status: Int) {
+        let outcome = status == 404 ? DeviceRegistrationOutcome.notFound : failed(status: status)
+        let (state, actions) = decide(outcome, state: onToken())
+        #expect(state.delivery == .token)
+        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test(arguments: [(429, 42912), (507, 50702)])
+    func failureCodeOnTokenGoesBackToTopic(status: Int, code: Int) {
+        let (_, actions) = decide(failed(status: status, code: code), state: onToken())
+        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test func notFoundOnTopicStaysAndWaits() {
+        let (state, actions) = decide(.notFound)
+        #expect(state.delivery == .topic)
         #expect(state.lastRegisteredAt == now)
         #expect(state.fingerprint == "fp")
         #expect(actions == SwitchActions())
     }
 
-    @Test func notFoundAfterSwitchRejoinsFcmTopics() {
-        var before = DeviceState()
-        before.tokenDelivery = true
-        before.leftFcmTopics = true
-        let (state, actions) = DeviceRegistrar.decide(.notFound, state: before, fingerprint: "fp", now: now)
-        #expect(!state.tokenDelivery)
-        #expect(actions.subscribeFcmTopics)
-        #expect(actions.pollAllLater)
+    @Test func otherFailureChangesNothingAndRetries() {
+        var before = onToken()
+        before.fingerprint = "old"
+        let (state, actions) = decide(failed(status: 503), state: before)
+        #expect(state == before)
+        #expect(actions == SwitchActions(retry: true))
     }
 
-    @Test func failureChangesNothingAndRetries() {
-        var before = DeviceState()
-        before.id = "d_x"
-        before.tokenDelivery = true
-        before.fingerprint = "old"
-        let (state, actions) = DeviceRegistrar.decide(.failed("HTTP 503"), state: before, fingerprint: "fp", now: now)
-        #expect(state == before)
-        #expect(actions == SwitchActions(unsubscribeFcmTopics: false, subscribeFcmTopics: false, pollAllLater: false, retry: true))
+    @Test func tooManyRequestsHonorsRetryAfter() {
+        let (_, actions) = decide(failed(status: 429, code: 42901, retryAfter: 600), state: onToken())
+        #expect(actions == SwitchActions(retry: true, retryAfter: 600))
     }
+
+    @Test func newDeviceLimitOnTopicRetries() {
+        let (state, actions) = decide(failed(status: 429, code: 42912, retryAfter: 60))
+        #expect(state.delivery == .topic)
+        #expect(actions == SwitchActions(retry: true, retryAfter: 60))
+    }
+
+    // MARK: Dev toggle
+
+    @Test func alwaysTokenSwitchesWhateverTheServerSays() {
+        let (_, step1) = decide(registered(wants: .topic), alwaysToken: true)
+        #expect(step1 == SwitchActions(report: .token))
+        let (state, step2) = decide(registered(wants: .topic), reported: .token, alwaysToken: true)
+        #expect(state.delivery == .token)
+        #expect(step2 == SwitchActions(unsubscribeFcmTopics: true, pollAllLater: true))
+        let (_, stays) = decide(registered(id: "d_x", wants: .topic), state: onToken(), alwaysToken: true)
+        #expect(stays == SwitchActions())
+    }
+
+    @Test func alwaysTokenOffFollowsServerAgain() {
+        let (_, actions) = decide(registered(id: "d_x", wants: .topic), state: onToken(), alwaysToken: false)
+        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    // MARK: Delete
 
     @Test func deleteSuccessForgetsDevice() {
-        var before = DeviceState()
-        before.id = "d_x"
-        before.tokenDelivery = true
-        before.leftFcmTopics = true
+        let before = onToken()
         for outcome in [DeviceRegistrationOutcome.deleted, .notFound] {
             let (state, actions) = DeviceRegistrar.decideAfterDelete(outcome, state: before, fingerprint: "fp", now: now)
             #expect(state.id == nil)
             #expect(state.fingerprint == "fp")
-            // Still off FCM topics: the next subscription registers again.
-            #expect(state.tokenDelivery)
+            #expect(state.delivery == .token)
             #expect(actions == SwitchActions())
         }
-        let (failed, actions) = DeviceRegistrar.decideAfterDelete(.failed("offline"), state: before, fingerprint: "fp", now: now)
-        #expect(failed == before)
+        let (failedState, actions) = DeviceRegistrar.decideAfterDelete(failed(), state: before, fingerprint: "fp", now: now)
+        #expect(failedState == before)
         #expect(actions.retry)
     }
 
-    @Test func fcmTopicsFollowState() {
+    // MARK: State persistence
+
+    @Test func usesFcmTopicsFollowsDelivery() {
         var state = DeviceState()
         #expect(state.usesFcmTopics)
-        #expect(!state.needsFcmUnsubscribe)
-        state.tokenDelivery = true
+        state.delivery = .token
         #expect(!state.usesFcmTopics)
-        #expect(state.needsFcmUnsubscribe)
-        state.leftFcmTopics = true
-        #expect(!state.needsFcmUnsubscribe)
     }
 
-    @Test func stateSurvivesEncoding() throws {
-        var state = DeviceState()
-        state.id = "d_x"
-        state.tokenDelivery = true
-        state.leftFcmTopics = true
+    @Test func stateSurvivesStoreRoundTripWithIdInIdStore() throws {
+        let (defaults, suite) = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let idStore = MemoryDeviceIdStore()
+        let store = DeviceStateStore(defaults: defaults, idStore: idStore)
+        var state = onToken(needsFcmUnsubscribe: true)
         state.lastRegisteredAt = now
-        state.refreshInterval = 600
         state.fingerprint = "fp"
-        let decoded = try JSONDecoder().decode(DeviceState.self, from: try JSONEncoder().encode(state))
-        #expect(decoded == state)
+        store.save(state)
+
+        #expect(idStore.id == "d_x")
+        let json = try #require(defaults.data(forKey: "deviceRegistration").flatMap { String(data: $0, encoding: .utf8) })
+        #expect(!json.contains("d_x"))
+        #expect(DeviceStateStore(defaults: defaults, idStore: idStore).load() == state)
     }
 
-    // MARK: Retry
+    @Test func legacyIdMovesFromUserDefaultsToIdStoreOnce() throws {
+        let (defaults, suite) = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let legacy = #"{"id": "d_legacy", "tokenDelivery": false, "leftFcmTopics": false, "refreshInterval": 86400}"#
+        defaults.set(Data(legacy.utf8), forKey: "deviceRegistration")
+        let idStore = MemoryDeviceIdStore()
+
+        let state = DeviceStateStore(defaults: defaults, idStore: idStore).load()
+        #expect(state.id == "d_legacy")
+        #expect(state.delivery == .topic)
+        #expect(idStore.id == "d_legacy")
+        let json = try #require(defaults.data(forKey: "deviceRegistration").flatMap { String(data: $0, encoding: .utf8) })
+        #expect(!json.contains("d_legacy"))
+    }
+
+    @Test func keychainIdStoreRoundTrip() {
+        let store = KeychainDeviceIdStore(service: "io.heckel.ntfy.test.\(UUID().uuidString)")
+        defer { store.save(nil) }
+        #expect(store.load() == nil)
+        store.save("d_one")
+        #expect(store.load() == "d_one")
+        store.save("d_two")
+        #expect(store.load() == "d_two")
+        store.save(nil)
+        #expect(store.load() == nil)
+    }
+
+    // MARK: Timing
 
     @Test(arguments: [0, 1, 2, 5, 20, 1000])
     func retryDelayHasJitterAroundCappedBackoff(attempt: Int) {
@@ -267,5 +377,35 @@ struct DeviceRegistrarTests {
         #expect(low == base * 0.5)
         #expect(high < base * 1.5)
         #expect(high > low)
+    }
+
+    @Test func retryDelayWaitsAtLeastRetryAfter() {
+        #expect(DeviceRegistrar.retryDelay(attempt: 0, random: 0, retryAfter: 600) >= 600)
+        #expect(DeviceRegistrar.retryDelay(attempt: 0, random: 0.999, retryAfter: 600) < 600 * 1.11)
+        // A short Retry-After never undercuts the backoff
+        #expect(DeviceRegistrar.retryDelay(attempt: 10, random: 0, retryAfter: 1) == DeviceRegistrar.retryDelay(attempt: 10, random: 0))
+    }
+
+    @Test func refreshDelayIsJitteredAroundThreeHours() {
+        #expect(DeviceRegistrar.refreshDelay(random: 0) == 3 * 3600 * 0.9)
+        #expect(DeviceRegistrar.refreshDelay(random: 0.5) == 3 * 3600)
+        #expect(DeviceRegistrar.refreshDelay(random: 0.999) < 3 * 3600 * 1.1)
+    }
+
+    private func freshDefaults() throws -> (UserDefaults, String) {
+        let suite = "DeviceRegistrarTests.\(UUID().uuidString)"
+        return (try #require(UserDefaults(suiteName: suite)), suite)
+    }
+}
+
+private final class MemoryDeviceIdStore: DeviceIdStore {
+    var id: String?
+
+    func load() -> String? {
+        id
+    }
+
+    func save(_ id: String?) {
+        self.id = id
     }
 }

@@ -112,11 +112,11 @@ class ApiService {
         }.resume()
     }
 
-    /// Registers the device's full state with the app server (POST /v1/devices). A 404 means an old
-    /// server without token delivery; everything else but a 2xx is a failure to retry.
+    /// Registers the device's full state with the app server (POST /v1/devices). A 404 means an old server
+    /// without token delivery (or a lost row); any other non-2xx carries its status, ntfy error code and Retry-After.
     func registerDevice(_ registration: DeviceRegistrationRequest, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
         guard let url = URL(string: devicesUrl(baseUrl: Config.appBaseUrl)) else {
-            completionHandler(.failed("bad URL"))
+            completionHandler(.failed(DeviceRegistrationError(reason: "bad URL")))
             return
         }
         var request = newRequest(url: url, user: user)
@@ -125,17 +125,17 @@ class ApiService {
         do {
             request.httpBody = try JSONEncoder().encode(registration)
         } catch {
-            completionHandler(.failed("cannot encode registration: \(error)"))
+            completionHandler(.failed(DeviceRegistrationError(reason: "cannot encode registration: \(error)")))
             return
         }
-        Log.d(tag, "Registering device with \(registration.topics.count) topic(s) at \(url), user \(user?.username ?? "anonymous")")
+        Log.d(tag, "Registering device (fcm_delivery \(registration.fcmDelivery.rawValue)) with \(registration.topics.count) topic(s) at \(url), user \(user?.username ?? "anonymous")")
         newSession(timeout: 30).dataTask(with: request) { (data, response, error) in
             if let error {
-                completionHandler(.failed(error.localizedDescription))
+                completionHandler(.failed(DeviceRegistrationError(reason: error.localizedDescription)))
                 return
             }
             guard let httpResponse = response as? HTTPURLResponse else {
-                completionHandler(.failed("no HTTP response"))
+                completionHandler(.failed(DeviceRegistrationError(reason: "no HTTP response")))
                 return
             }
             if httpResponse.statusCode == 404 {
@@ -143,13 +143,13 @@ class ApiService {
                 return
             }
             guard (200..<300).contains(httpResponse.statusCode), let data else {
-                completionHandler(.failed("HTTP \(httpResponse.statusCode)"))
+                completionHandler(.failed(DeviceRegistrationError(httpResponse: httpResponse, data: data)))
                 return
             }
             do {
                 completionHandler(.registered(try JSONDecoder().decode(DeviceRegistrationResponse.self, from: data)))
             } catch {
-                completionHandler(.failed("cannot decode registration response: \(error)"))
+                completionHandler(.failed(DeviceRegistrationError(reason: "cannot decode registration response: \(error)")))
             }
         }.resume()
     }
@@ -157,19 +157,19 @@ class ApiService {
     /// Deletes the device's registration (DELETE /v1/devices/<id>), when no subscriptions are left.
     func deleteDevice(id: String, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
         guard let url = URL(string: "\(devicesUrl(baseUrl: Config.appBaseUrl))/\(id)") else {
-            completionHandler(.failed("bad URL"))
+            completionHandler(.failed(DeviceRegistrationError(reason: "bad URL")))
             return
         }
         var request = newRequest(url: url, user: user)
         request.httpMethod = "DELETE"
         Log.d(tag, "Deleting device registration at \(devicesUrl(baseUrl: Config.appBaseUrl))")
-        newSession(timeout: 30).dataTask(with: request) { (_, response, error) in
+        newSession(timeout: 30).dataTask(with: request) { (data, response, error) in
             if let error {
-                completionHandler(.failed(error.localizedDescription))
+                completionHandler(.failed(DeviceRegistrationError(reason: error.localizedDescription)))
                 return
             }
             guard let httpResponse = response as? HTTPURLResponse else {
-                completionHandler(.failed("no HTTP response"))
+                completionHandler(.failed(DeviceRegistrationError(reason: "no HTTP response")))
                 return
             }
             if httpResponse.statusCode == 404 {
@@ -177,7 +177,7 @@ class ApiService {
             } else if (200..<300).contains(httpResponse.statusCode) {
                 completionHandler(.deleted)
             } else {
-                completionHandler(.failed("HTTP \(httpResponse.statusCode)"))
+                completionHandler(.failed(DeviceRegistrationError(httpResponse: httpResponse, data: data)))
             }
         }.resume()
     }
@@ -270,13 +270,20 @@ struct AuthCheckResponse: Codable {
     }
 }
 
+/// What the app does (request) or what the server wants (response): FCM topics, or sends to the device's token.
+enum FcmDelivery: String, Codable, Equatable {
+    case topic
+    case token
+}
+
 /// Full device state for POST /v1/devices. A nil `id` is omitted (first registration).
 struct DeviceRegistrationRequest: Encodable, Equatable {
     var id: String?
     let fcmToken: String
     let platform: String
     let version: String
-    let mutedUntil: Int64
+    /// What the app does now; the server sends to the token only once this says `token`
+    let fcmDelivery: FcmDelivery
     let topics: [DeviceTopic]
 
     enum CodingKeys: String, CodingKey {
@@ -284,7 +291,7 @@ struct DeviceRegistrationRequest: Encodable, Equatable {
         case fcmToken = "fcm_token"
         case platform
         case version
-        case mutedUntil = "muted_until"
+        case fcmDelivery = "fcm_delivery"
         case topics
     }
 }
@@ -292,14 +299,6 @@ struct DeviceRegistrationRequest: Encodable, Equatable {
 /// One registered topic: the topic name for the app server, `sha256(baseUrl/topic)` for other servers.
 struct DeviceTopic: Encodable, Equatable {
     let topic: String
-    let mutedUntil: Int64
-    let minPriority: Int
-
-    enum CodingKeys: String, CodingKey {
-        case topic
-        case mutedUntil = "muted_until"
-        case minPriority = "min_priority"
-    }
 }
 
 struct DeviceRejectedTopic: Decodable, Equatable {
@@ -310,44 +309,83 @@ struct DeviceRejectedTopic: Decodable, Equatable {
 struct DeviceRegistrationResponse: Decodable, Equatable {
     let success: Bool
     let id: String?
-    /// false: token sends are on, leave FCM topics; true: stay on (or rejoin) FCM topics (emergency hatch)
-    let fcmTopics: Bool
+    /// What the server wants this device to do
+    let fcmDelivery: FcmDelivery
     let rejected: [DeviceRejectedTopic]
-    /// Seconds; 0 if the server sent none
-    let refreshInterval: Int
 
     enum CodingKeys: String, CodingKey {
         case success
         case id
-        case fcmTopics = "fcm_topics"
+        case fcmDelivery = "fcm_delivery"
         case rejected
-        case refreshInterval = "refresh_interval"
     }
 
-    init(success: Bool, id: String?, fcmTopics: Bool, rejected: [DeviceRejectedTopic], refreshInterval: Int) {
+    init(success: Bool, id: String?, fcmDelivery: FcmDelivery, rejected: [DeviceRejectedTopic]) {
         self.success = success
         self.id = id
-        self.fcmTopics = fcmTopics
+        self.fcmDelivery = fcmDelivery
         self.rejected = rejected
-        self.refreshInterval = refreshInterval
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         success = try container.decodeIfPresent(Bool.self, forKey: .success) ?? false
         id = try container.decodeIfPresent(String.self, forKey: .id)
-        // Missing means a server that doesn't know token delivery: stay on FCM topics, never leave them by accident
-        fcmTopics = try container.decodeIfPresent(Bool.self, forKey: .fcmTopics) ?? true
+        // Missing or unknown counts as topic, so a server that doesn't know token delivery never takes us off FCM topics
+        let delivery = try? container.decodeIfPresent(String.self, forKey: .fcmDelivery)
+        fcmDelivery = delivery.flatMap { FcmDelivery(rawValue: $0) } ?? .topic
         rejected = try container.decodeIfPresent([DeviceRejectedTopic].self, forKey: .rejected) ?? []
-        refreshInterval = try container.decodeIfPresent(Int.self, forKey: .refreshInterval) ?? 0
     }
 }
 
-enum DeviceRegistrationOutcome {
+/// A failed registration: network error (no status), or a non-2xx with the ntfy error code from the body.
+struct DeviceRegistrationError: Equatable {
+    var status: Int?
+    var code: Int?
+    /// Seconds from the Retry-After header (429)
+    var retryAfter: TimeInterval?
+    var reason: String
+
+    init(status: Int? = nil, code: Int? = nil, retryAfter: TimeInterval? = nil, reason: String) {
+        self.status = status
+        self.code = code
+        self.retryAfter = retryAfter
+        self.reason = reason
+    }
+
+    init(httpResponse: HTTPURLResponse, data: Data?) {
+        let body = data.flatMap { try? JSONDecoder().decode(AuthCheckResponse.self, from: $0) }
+        self.init(
+            status: httpResponse.statusCode,
+            code: body?.code,
+            retryAfter: DeviceRegistrationError.parseRetryAfter(httpResponse.value(forHTTPHeaderField: "Retry-After"), now: Date()),
+            reason: "HTTP \(httpResponse.statusCode)"
+        )
+    }
+
+    /// Retry-After is either delay-seconds or an HTTP date (RFC 9110).
+    static func parseRetryAfter(_ value: String?, now: Date) -> TimeInterval? {
+        guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else {
+            return nil
+        }
+        if let seconds = TimeInterval(value) {
+            return seconds >= 0 ? seconds : nil
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: value) else {
+            return nil
+        }
+        return max(0, date.timeIntervalSince(now))
+    }
+}
+
+enum DeviceRegistrationOutcome: Equatable {
     case registered(DeviceRegistrationResponse)
     case deleted
-    /// Old server without /v1/devices (or an unknown device id on delete)
+    /// Old server without /v1/devices, or the device row is gone
     case notFound
-    /// Network error, 429, 5xx, 401, ...: nothing changes, retry with jitter
-    case failed(String)
+    case failed(DeviceRegistrationError)
 }

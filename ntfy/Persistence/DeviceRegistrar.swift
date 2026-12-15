@@ -1,6 +1,8 @@
 import Foundation
 import CryptoKit
 import FirebaseMessaging
+import Security
+import UIKit
 
 /// A subscription as the registration sees it, detached from Core Data.
 struct DeviceSubscription: Equatable {
@@ -8,26 +10,41 @@ struct DeviceSubscription: Equatable {
     let topic: String
 }
 
-/// What the registrar remembers between launches (UserDefaults, app only; the NSE doesn't need it).
+/// What the registrar remembers between launches. The id lives in the Keychain, the rest in UserDefaults (app only;
+/// the NSE doesn't need it).
 struct DeviceState: Codable, Equatable {
     /// Server-generated device id; a secret, sent with every registration once known
     var id: String?
-    /// The last answer was `fcm_topics: false`: the server sends to our token, we stay off FCM topics
-    var tokenDelivery = false
-    /// The one-time unsubscribe from all FCM topics completed; retried on launch until it did
-    var leftFcmTopics = false
+    /// What the app does now, and reports as `fcm_delivery`
+    var delivery: FcmDelivery = .topic
+    /// On token, leaving all FCM topics has not fully worked yet; retried on the next start
+    var needsFcmUnsubscribe = false
     var lastRegisteredAt: Date?
-    var refreshInterval: TimeInterval = DeviceRegistrar.defaultRefreshInterval
-    /// Hash of the last registered state (topics, token, version, credentials), to skip unchanged registrations
+    /// Hash of the last registered state (topics, token, delivery, version, credentials), to skip unchanged registrations
     var fingerprint: String?
 
-    /// Before the first `fcm_topics: false` (and after the emergency hatch), FCM topics carry the messages
     var usesFcmTopics: Bool {
-        !tokenDelivery
+        delivery == .topic
     }
 
-    var needsFcmUnsubscribe: Bool {
-        tokenDelivery && !leftFcmTopics
+    // The id is not encoded: it goes to the Keychain
+    enum CodingKeys: String, CodingKey {
+        case delivery
+        case needsFcmUnsubscribe
+        case lastRegisteredAt
+        case fingerprint
+    }
+
+    init() {
+        // All defaults; needed because the custom decoder below hides the synthesized init
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        delivery = (try? container.decodeIfPresent(FcmDelivery.self, forKey: .delivery)) ?? .topic
+        needsFcmUnsubscribe = (try? container.decodeIfPresent(Bool.self, forKey: .needsFcmUnsubscribe)) ?? false
+        lastRegisteredAt = try? container.decodeIfPresent(Date.self, forKey: .lastRegisteredAt)
+        fingerprint = try? container.decodeIfPresent(String.self, forKey: .fingerprint)
     }
 }
 
@@ -37,41 +54,146 @@ enum RegistrationPlan: Equatable {
     case delete(id: String)
 }
 
-/// Side effects of a registration result. Register first, leave FCM topics after: the app is never without a path.
+/// Side effects of a registration result. The app is on at least one path (FCM topics or token) at all times.
 struct SwitchActions: Equatable {
-    var unsubscribeFcmTopics = false
+    /// Register again right away, reporting this delivery (the first step of a switch to token)
+    var report: FcmDelivery?
+    /// Back to topic: subscribe all FCM topics, then report `topic` only if every subscribe worked
     var subscribeFcmTopics = false
+    var unsubscribeFcmTopics = false
     /// Covers messages that fell between the two paths (replica lag), see the plan's "Switching"
     var pollAllLater = false
     var retry = false
+    var retryAfter: TimeInterval?
+}
+
+/// Where the device id is kept. The Keychain in the app, in memory in tests.
+protocol DeviceIdStore: AnyObject {
+    func load() -> String?
+    func save(_ id: String?)
+}
+
+/// The device id in the Keychain, this device only: a backup restored to another phone must not reuse it.
+final class KeychainDeviceIdStore: DeviceIdStore {
+    private let tag = "KeychainDeviceIdStore"
+    private let service: String
+    private let account = "id"
+
+    init(service: String = "io.heckel.ntfy.device") {
+        self.service = service
+    }
+
+    func load() -> String? {
+        var query = baseQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            if status != errSecItemNotFound {
+                Log.w(tag, "Cannot read device id from Keychain, status \(status)")
+            }
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func save(_ id: String?) {
+        SecItemDelete(baseQuery() as CFDictionary)
+        guard let id else {
+            return
+        }
+        var query = baseQuery()
+        query[kSecValueData as String] = Data(id.utf8)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status != errSecSuccess {
+            Log.w(tag, "Cannot write device id to Keychain, status \(status)")
+        }
+    }
+
+    private func baseQuery() -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+    }
+}
+
+/// Loads and saves the DeviceState: the id in the DeviceIdStore, the rest as JSON in UserDefaults.
+final class DeviceStateStore {
+    private static let stateKey = "deviceRegistration"
+    private let tag = "DeviceStateStore"
+    private let defaults: UserDefaults
+    private let idStore: DeviceIdStore
+
+    init(defaults: UserDefaults, idStore: DeviceIdStore) {
+        self.defaults = defaults
+        self.idStore = idStore
+    }
+
+    func load() -> DeviceState {
+        let data = defaults.data(forKey: DeviceStateStore.stateKey)
+        var state = data.flatMap { try? JSONDecoder().decode(DeviceState.self, from: $0) } ?? DeviceState()
+        state.id = idStore.load()
+
+        // Earlier builds kept the id in UserDefaults; move it to the Keychain once
+        if let data, let legacy = try? JSONDecoder().decode(LegacyDeviceState.self, from: data), let legacyId = legacy.id {
+            if state.id == nil {
+                state.id = legacyId
+                idStore.save(legacyId)
+            }
+            save(state)
+            Log.d(tag, "Moved device id from UserDefaults to the Keychain")
+        }
+        return state
+    }
+
+    func save(_ state: DeviceState) {
+        if idStore.load() != state.id {
+            idStore.save(state.id)
+        }
+        guard let data = try? JSONEncoder().encode(state) else {
+            Log.w(tag, "Cannot encode device state")
+            return
+        }
+        defaults.set(data, forKey: DeviceStateStore.stateKey)
+    }
+
+    private struct LegacyDeviceState: Decodable {
+        let id: String?
+    }
 }
 
 /// Registers this device's FCM token and subscriptions with the app server (POST /v1/devices) and switches
 /// between FCM topic delivery and token delivery as the server says. All mutable state lives on the main queue.
 ///
-/// Design: ~/Code/plans/261127-device-token-delivery.md ("Registration API", "Switching", "Emergency hatch").
+/// Design: ~/Code/plans/261127-device-token-delivery.md ("Registration API", "Switching", "App work (iOS)").
 final class DeviceRegistrar {
     static let shared = DeviceRegistrar(store: Store.shared)
 
     static let pollTopic = "~poll" // See ntfy server if ever changed
-    static let registerRequestEvent = "register_request"
-    static let pollRequestEvent = "poll_request"
-    static let pollScopeKey = "poll_scope"
-    static let pollScopeAll = "all"
-    static let defaultRefreshInterval: TimeInterval = 86400
+    static let prefKeyAlwaysTokenDelivery = "alwaysTokenDelivery"
+    static let refreshInterval: TimeInterval = 3 * 3600
     static let retryBaseDelay: TimeInterval = 30
     static let retryMaxDelay: TimeInterval = 3600
 
+    /// Registration failures that send a device on token back to FCM topics: row gone (404), credentials no
+    /// longer valid (401), too many new devices (42912), registry full (50702)
+    static let fallbackToTopicStatuses: Set<Int> = [401, 404]
+    static let fallbackToTopicCodes: Set<Int> = [42912, 50702]
+
     private static let platform = "ios"
-    private static let defaultMinPriority = 1
-    private static let stateKey = "deviceRegistration"
     private static let debounceDelay: TimeInterval = 2
     private static let pollAllDelay: TimeInterval = 60
     private static let maxRetryExponent = 20
+    private static let refreshJitter = 0.1
 
     private let tag = "DeviceRegistrar"
     private let store: Store
     private let defaults: UserDefaults
+    private let stateStore: DeviceStateStore
 
     /// Set by AppDelegate: polls all subscriptions since their lastNotificationId and shows what's new
     var pollAllHandler: (() -> Void)?
@@ -81,21 +203,27 @@ final class DeviceRegistrar {
     private var inFlight = false
     private var rerunPending = false
     private var rerunForce = false
-    private var waiters: [() -> Void] = []
     private var debounceItem: DispatchWorkItem?
     private var retryItem: DispatchWorkItem?
+    private var refreshItem: DispatchWorkItem?
     private var retryAttempt = 0
 
-    init(store: Store, defaults: UserDefaults = .standard) {
+    init(store: Store, defaults: UserDefaults = .standard, idStore: DeviceIdStore = KeychainDeviceIdStore()) {
         self.store = store
         self.defaults = defaults
+        self.stateStore = DeviceStateStore(defaults: defaults, idStore: idStore)
     }
 
     // MARK: Triggers
 
     /// True while FCM topics carry the messages. SubscriptionManager subscribes new topics to FCM only then.
     var usesFcmTopics: Bool {
-        loadState().usesFcmTopics
+        stateStore.load().usesFcmTopics
+    }
+
+    /// Experimental setting: switch to token delivery whatever the server says
+    var alwaysTokenDelivery: Bool {
+        defaults.bool(forKey: DeviceRegistrar.prefKeyAlwaysTokenDelivery)
     }
 
     /// Called from didReceiveRegistrationToken, which Firebase calls on every launch and on token changes.
@@ -103,7 +231,7 @@ final class DeviceRegistrar {
         DispatchQueue.main.async {
             self.fcmToken = token
             self.syncFcmTopics()
-            self.run(force: false, completion: nil)
+            self.run(force: false)
         }
     }
 
@@ -112,34 +240,41 @@ final class DeviceRegistrar {
         DispatchQueue.main.async {
             self.debounceItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
-                self?.run(force: false, completion: nil)
+                self?.run(force: false)
             }
             self.debounceItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + DeviceRegistrar.debounceDelay, execute: item)
         }
     }
 
-    /// App became active: refresh if refresh_interval passed or the state changed while we weren't looking.
-    func registerIfDue() {
+    /// The "always token" setting changed: apply it (or the server's value again) right away.
+    func settingsChanged() {
         DispatchQueue.main.async {
-            self.run(force: false, completion: nil)
+            self.run(force: true)
         }
     }
 
-    /// `register_request` push: the server lost or expires our row, register even if nothing changed.
-    func registerRequested(completionHandler: @escaping () -> Void) {
+    /// App became active: register if the last registration is older than refreshInterval (or the state changed),
+    /// and keep refreshing every ~3h while open.
+    func appBecameActive() {
         DispatchQueue.main.async {
-            self.run(force: true, completion: completionHandler)
+            self.run(force: false)
+            self.scheduleRefresh()
+        }
+    }
+
+    func appWillResignActive() {
+        DispatchQueue.main.async {
+            self.refreshItem?.cancel()
+            self.refreshItem = nil
         }
     }
 
     // MARK: Registration
 
-    private func run(force: Bool, completion: (() -> Void)?) {
+    /// `report` overrides the reported delivery once, for the first step of a switch to token.
+    private func run(force: Bool, report: FcmDelivery? = nil) {
         dispatchPrecondition(condition: .onQueue(.main))
-        if let completion {
-            waiters.append(completion)
-        }
         if inFlight {
             rerunPending = true
             rerunForce = rerunForce || force
@@ -147,16 +282,16 @@ final class DeviceRegistrar {
         }
         guard let token = fcmToken ?? Messaging.messaging().fcmToken, !token.isEmpty else {
             Log.d(tag, "No FCM token yet, not registering")
-            finish()
             return
         }
-        let state = loadState()
-        let request = DeviceRegistrar.makeRequest(subscriptions: currentSubscriptions(), id: state.id, fcmToken: token, version: Config.version)
+        let state = stateStore.load()
+        let reported = report ?? state.delivery
+        let request = DeviceRegistrar.makeRequest(subscriptions: currentSubscriptions(), id: state.id, fcmToken: token, version: Config.version, delivery: reported)
         let user = store.getBasicUser(baseUrl: Config.appBaseUrl)
         let fingerprint = DeviceRegistrar.fingerprint(request, authorization: user?.toHeader())
-        switch DeviceRegistrar.plan(request: request, state: state, fingerprint: fingerprint, now: Date(), force: force) {
+        switch DeviceRegistrar.plan(request: request, state: state, fingerprint: fingerprint, now: Date(), force: force || report != nil) {
         case .skip:
-            finish()
+            break
         case .register:
             inFlight = true
             ApiService.shared.registerDevice(request, user: user) { outcome in
@@ -165,30 +300,34 @@ final class DeviceRegistrar {
                         // TODO: Show a warning on rejected subscriptions ("no permission for push notifications")
                         Log.w(self.tag, "Server rejected \(response.rejected.count) topic(s) for push", response.rejected.map { "\($0.topic) (\($0.code))" })
                     }
-                    let (newState, actions) = DeviceRegistrar.decide(outcome, state: self.loadState(), fingerprint: fingerprint, now: Date())
-                    self.completed(outcome: outcome, newState: newState, actions: actions, force: force)
+                    let (newState, actions) = DeviceRegistrar.decide(
+                        outcome,
+                        state: self.stateStore.load(),
+                        reported: reported,
+                        alwaysToken: self.alwaysTokenDelivery,
+                        fingerprint: fingerprint,
+                        now: Date()
+                    )
+                    self.completed(outcome: outcome, newState: newState, actions: actions)
                 }
             }
         case .delete(let id):
             inFlight = true
             ApiService.shared.deleteDevice(id: id, user: user) { outcome in
                 DispatchQueue.main.async {
-                    let (newState, actions) = DeviceRegistrar.decideAfterDelete(outcome, state: self.loadState(), fingerprint: fingerprint, now: Date())
-                    self.completed(outcome: outcome, newState: newState, actions: actions, force: force)
+                    let (newState, actions) = DeviceRegistrar.decideAfterDelete(outcome, state: self.stateStore.load(), fingerprint: fingerprint, now: Date())
+                    self.completed(outcome: outcome, newState: newState, actions: actions)
                 }
             }
         }
     }
 
-    private func completed(outcome: DeviceRegistrationOutcome, newState: DeviceState, actions: SwitchActions, force: Bool) {
+    private func completed(outcome: DeviceRegistrationOutcome, newState: DeviceState, actions: SwitchActions) {
         // The device id is a secret, so the outcome is not logged as a whole
-        Log.d(tag, "Registration done: \(DeviceRegistrar.describe(outcome)), token delivery \(newState.tokenDelivery), actions \(actions)")
-        saveState(newState)
+        Log.d(tag, "Registration done: \(DeviceRegistrar.describe(outcome)), delivery \(newState.delivery.rawValue), actions \(actions)")
+        stateStore.save(newState)
         if actions.unsubscribeFcmTopics {
             unsubscribeFcmTopics()
-        }
-        if actions.subscribeFcmTopics {
-            subscribeFcmTopics()
         }
         if actions.pollAllLater {
             DispatchQueue.main.asyncAfter(deadline: .now() + DeviceRegistrar.pollAllDelay) { [weak self] in
@@ -196,94 +335,127 @@ final class DeviceRegistrar {
             }
         }
         if actions.retry {
-            scheduleRetry(force: force)
+            scheduleRetry(retryAfter: actions.retryAfter)
         } else {
             retryAttempt = 0
             retryItem?.cancel()
             retryItem = nil
+            scheduleRefresh()
+        }
+        if actions.subscribeFcmTopics {
+            // Stays in flight until the subscribes are done, so nothing reports a delivery in between
+            subscribeFcmTopics { succeeded in
+                let (state, reportTopic) = DeviceRegistrar.afterFcmSubscribe(succeeded: succeeded, state: self.stateStore.load())
+                self.stateStore.save(state)
+                self.inFlight = false
+                if reportTopic {
+                    self.run(force: true)
+                } else {
+                    self.runPending()
+                }
+            }
+            return
         }
         inFlight = false
-        if rerunPending {
-            let force = rerunForce
-            rerunPending = false
-            rerunForce = false
-            run(force: force, completion: nil)
+        if let report = actions.report {
+            run(force: true, report: report)
         } else {
-            finish()
+            runPending()
         }
     }
 
-    private func finish() {
-        let waiters = self.waiters
-        self.waiters = []
-        waiters.forEach { $0() }
+    private func runPending() {
+        guard rerunPending else {
+            return
+        }
+        let force = rerunForce
+        rerunPending = false
+        rerunForce = false
+        run(force: force)
     }
 
-    private func scheduleRetry(force: Bool) {
-        let delay = DeviceRegistrar.retryDelay(attempt: retryAttempt, random: Double.random(in: 0..<1))
+    private func scheduleRetry(retryAfter: TimeInterval?) {
+        let delay = DeviceRegistrar.retryDelay(attempt: retryAttempt, random: Double.random(in: 0..<1), retryAfter: retryAfter)
         retryAttempt += 1
         Log.d(tag, "Retrying registration in \(Int(delay))s")
         retryItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            self?.run(force: force, completion: nil)
+            self?.run(force: true)
         }
         retryItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    /// Periodic refresh while the app is open, so server-side flips reach open apps too.
+    private func scheduleRefresh() {
+        guard UIApplication.shared.applicationState == .active else {
+            return
+        }
+        refreshItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.run(force: true)
+        }
+        refreshItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + DeviceRegistrar.refreshDelay(random: Double.random(in: 0..<1)), execute: item)
     }
 
     // MARK: FCM topics
 
     /// On launch: re-subscribe all FCM topics while on them (as the app always did), or finish a failed unsubscribe.
     private func syncFcmTopics() {
-        let state = loadState()
+        let state = stateStore.load()
         if state.usesFcmTopics {
-            subscribeFcmTopics()
+            subscribeFcmTopics { _ in }
         } else if state.needsFcmUnsubscribe {
             unsubscribeFcmTopics()
         }
     }
 
-    private func subscribeFcmTopics() {
-        fcmTopics().forEach { topic in
-            Messaging.messaging().subscribe(toTopic: topic) { error in
-                if let error {
-                    Log.e(self.tag, "Firebase subscribe failed for \(topic)", error)
-                } else {
-                    Log.d(self.tag, "Firebase subscribe succeeded for \(topic)")
-                }
+    /// Subscribes all FCM topics (incl. ~poll); the completion runs on the main queue with true if every subscribe worked.
+    private func subscribeFcmTopics(completion: @escaping (Bool) -> Void) {
+        forEachFcmTopic(subscribe: true, completion: completion)
+    }
+
+    /// Leaves all FCM topics. needsFcmUnsubscribe is cleared only if every unsubscribe worked; else the next start retries.
+    private func unsubscribeFcmTopics() {
+        forEachFcmTopic(subscribe: false) { succeeded in
+            var state = self.stateStore.load()
+            // A switch back to topic may have happened meanwhile
+            guard succeeded, state.delivery == .token else {
+                return
             }
+            state.needsFcmUnsubscribe = false
+            self.stateStore.save(state)
+            Log.d(self.tag, "Left all FCM topics")
         }
     }
 
-    /// Leaves all FCM topics. leftFcmTopics is set only if every unsubscribe worked; otherwise the next launch retries.
-    private func unsubscribeFcmTopics() {
+    private func forEachFcmTopic(subscribe: Bool, completion: @escaping (Bool) -> Void) {
         let group = DispatchGroup()
-        let resultQueue = DispatchQueue(label: "io.heckel.ntfy.fcm-unsubscribe-result")
+        let resultQueue = DispatchQueue(label: "io.heckel.ntfy.fcm-topic-result")
         var anyFailed = false
+        let verb = subscribe ? "subscribe" : "unsubscribe"
         fcmTopics().forEach { topic in
             group.enter()
-            Messaging.messaging().unsubscribe(fromTopic: topic) { error in
+            let done: (Error?) -> Void = { error in
                 if let error {
-                    Log.e(self.tag, "Firebase unsubscribe failed for \(topic)", error)
+                    Log.e(self.tag, "Firebase \(verb) failed for \(topic)", error)
                     resultQueue.sync {
                         anyFailed = true
                     }
                 } else {
-                    Log.d(self.tag, "Firebase unsubscribe succeeded for \(topic)")
+                    Log.d(self.tag, "Firebase \(verb) succeeded for \(topic)")
                 }
                 group.leave()
             }
+            if subscribe {
+                Messaging.messaging().subscribe(toTopic: topic, completion: done)
+            } else {
+                Messaging.messaging().unsubscribe(fromTopic: topic, completion: done)
+            }
         }
         group.notify(queue: .main) {
-            let didFail = resultQueue.sync { anyFailed }
-            var state = self.loadState()
-            // The emergency hatch may have sent us back to FCM topics meanwhile
-            guard !didFail, state.tokenDelivery else {
-                return
-            }
-            state.leftFcmTopics = true
-            self.saveState(state)
-            Log.d(self.tag, "Left all FCM topics")
+            completion(!resultQueue.sync { anyFailed })
         }
     }
 
@@ -291,8 +463,6 @@ final class DeviceRegistrar {
         let topics = currentSubscriptions().map { firebaseTopic(baseUrl: $0.baseUrl, topic: $0.topic) }
         return Array(Set(topics + [DeviceRegistrar.pollTopic])).sorted()
     }
-
-    // MARK: Persistence
 
     private func currentSubscriptions() -> [DeviceSubscription] {
         store.context.performAndWait {
@@ -304,33 +474,17 @@ final class DeviceRegistrar {
             }
         }
     }
-
-    private func loadState() -> DeviceState {
-        guard let data = defaults.data(forKey: DeviceRegistrar.stateKey),
-              let state = try? JSONDecoder().decode(DeviceState.self, from: data) else {
-            return DeviceState()
-        }
-        return state
-    }
-
-    private func saveState(_ state: DeviceState) {
-        guard let data = try? JSONEncoder().encode(state) else {
-            Log.w(tag, "Cannot encode device state")
-            return
-        }
-        defaults.set(data, forKey: DeviceRegistrar.stateKey)
-    }
 }
 
 // MARK: Pure logic (unit tested)
 
 extension DeviceRegistrar {
     /// Full state, every time: the server replaces what it has. App server topics by name, others as hash.
-    static func makeRequest(subscriptions: [DeviceSubscription], id: String?, fcmToken: String, version: String) -> DeviceRegistrationRequest {
+    static func makeRequest(subscriptions: [DeviceSubscription], id: String?, fcmToken: String, version: String, delivery: FcmDelivery) -> DeviceRegistrationRequest {
         let topics = Set(subscriptions.map { firebaseTopic(baseUrl: $0.baseUrl, topic: $0.topic) })
             .sorted()
-            .map { DeviceTopic(topic: $0, mutedUntil: 0, minPriority: defaultMinPriority) }
-        return DeviceRegistrationRequest(id: id, fcmToken: fcmToken, platform: platform, version: version, mutedUntil: 0, topics: topics)
+            .map { DeviceTopic(topic: $0) }
+        return DeviceRegistrationRequest(id: id, fcmToken: fcmToken, platform: platform, version: version, fcmDelivery: delivery, topics: topics)
     }
 
     /// The id is left out: the first response assigns it, which must not count as a change.
@@ -357,12 +511,12 @@ extension DeviceRegistrar {
         guard let lastRegisteredAt = state.lastRegisteredAt else {
             return .register
         }
-        return now.timeIntervalSince(lastRegisteredAt) >= state.refreshInterval ? .register : .skip
+        return now.timeIntervalSince(lastRegisteredAt) >= refreshInterval ? .register : .skip
     }
 
-    /// The switching rules: 200 `fcm_topics: false` leaves FCM topics once; `true` or 404 stays on (or rejoins)
-    /// them; anything else changes nothing and retries.
-    static func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
+    /// The switching rules (plan: "Switching"). `reported` is the fcm_delivery the request carried, `alwaysToken`
+    /// the experimental setting that overrides the server's value.
+    static func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState, reported: FcmDelivery, alwaysToken: Bool, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
         var next = state
         var actions = SwitchActions()
         switch outcome {
@@ -370,29 +524,66 @@ extension DeviceRegistrar {
             if let id = response.id, !id.isEmpty {
                 next.id = id
             }
-            next.refreshInterval = response.refreshInterval > 0 ? TimeInterval(response.refreshInterval) : defaultRefreshInterval
             next.lastRegisteredAt = now
             next.fingerprint = fingerprint
-            if response.fcmTopics {
-                actions = rejoinFcmTopics(&next)
-            } else {
-                next.tokenDelivery = true
-                actions.unsubscribeFcmTopics = !state.leftFcmTopics
-                actions.pollAllLater = actions.unsubscribeFcmTopics
+            let wanted: FcmDelivery = alwaysToken ? .token : response.fcmDelivery
+            switch (state.delivery, wanted) {
+            case (.topic, .token) where reported == .token:
+                // The server knows we're on token now; only then leave the FCM topics
+                next.delivery = .token
+                next.needsFcmUnsubscribe = true
+                actions.unsubscribeFcmTopics = true
+                actions.pollAllLater = true
+            case (.topic, .token):
+                actions.report = .token
+            case (.topic, .topic) where reported == .token:
+                // The server changed its mind between the two steps; we never left the FCM topics
+                actions.report = .topic
+            case (.token, .topic):
+                actions.subscribeFcmTopics = true
+            case (.token, .token):
+                actions.unsubscribeFcmTopics = state.needsFcmUnsubscribe
+            case (.topic, .topic):
+                break
             }
         case .notFound:
-            // Old server: no token delivery. Ask again after refreshInterval or when the state changes.
-            next.lastRegisteredAt = now
-            next.fingerprint = fingerprint
-            actions = rejoinFcmTopics(&next)
-        case .deleted, .failed:
+            if state.delivery == .token {
+                actions.subscribeFcmTopics = true
+            } else {
+                // Old server: stay on FCM topics, ask again after refreshInterval or when the state changes
+                next.lastRegisteredAt = now
+                next.fingerprint = fingerprint
+            }
+        case .failed(let error):
+            let fallsBack = error.status.map { fallbackToTopicStatuses.contains($0) } == true
+                || error.code.map { fallbackToTopicCodes.contains($0) } == true
+            if state.delivery == .token && fallsBack {
+                actions.subscribeFcmTopics = true
+            } else {
+                actions.retry = true
+                actions.retryAfter = error.retryAfter
+            }
+        case .deleted:
             actions.retry = true
         }
         return (next, actions)
     }
 
+    /// After subscribing all FCM topics on the way back to topic. Only if every subscribe worked is the app on topic
+    /// and reports it; else it stays on token and the next registration (open, change, refresh) tries again.
+    static func afterFcmSubscribe(succeeded: Bool, state: DeviceState) -> (DeviceState, reportTopic: Bool) {
+        var next = state
+        next.fingerprint = nil
+        guard succeeded else {
+            return (next, false)
+        }
+        next.delivery = .topic
+        next.needsFcmUnsubscribe = false
+        return (next, true)
+    }
+
     /// After DELETE /v1/devices/<id> (no subscriptions left). 404 means the server forgot us already.
-    /// tokenDelivery stays: the next subscription registers again and doesn't rejoin FCM topics in between.
+    /// The delivery stays: the next subscription registers again and the server's answer decides.
     static func decideAfterDelete(_ outcome: DeviceRegistrationOutcome, state: DeviceState, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
         var next = state
         var actions = SwitchActions()
@@ -401,41 +592,42 @@ extension DeviceRegistrar {
             next.id = nil
             next.lastRegisteredAt = now
             next.fingerprint = fingerprint
-        case .registered, .failed:
+        case .registered:
             actions.retry = true
+        case .failed(let error):
+            actions.retry = true
+            actions.retryAfter = error.retryAfter
         }
         return (next, actions)
     }
 
-    /// Exponential backoff from retryBaseDelay, capped at retryMaxDelay, with +-50% jitter so a server
-    /// outage doesn't end in a synchronized retry storm. `random` is in [0, 1).
-    static func retryDelay(attempt: Int, random: Double) -> TimeInterval {
+    /// Exponential backoff from retryBaseDelay, capped at retryMaxDelay, with +-50% jitter so a server outage
+    /// doesn't end in a synchronized retry storm. A Retry-After (429) is the minimum. `random` is in [0, 1).
+    static func retryDelay(attempt: Int, random: Double, retryAfter: TimeInterval? = nil) -> TimeInterval {
         let exponent = Double(min(max(attempt, 0), maxRetryExponent))
         let base = min(retryBaseDelay * pow(2, exponent), retryMaxDelay)
-        return base * (0.5 + random)
+        let backoff = base * (0.5 + random)
+        guard let retryAfter, retryAfter > 0 else {
+            return backoff
+        }
+        return max(backoff, retryAfter * (1 + random * refreshJitter))
+    }
+
+    /// refreshInterval +-10%, so open apps don't refresh in lockstep. `random` is in [0, 1).
+    static func refreshDelay(random: Double) -> TimeInterval {
+        refreshInterval * (1 - refreshJitter + 2 * refreshJitter * random)
     }
 
     private static func describe(_ outcome: DeviceRegistrationOutcome) -> String {
         switch outcome {
         case .registered(let response):
-            return "registered (fcm_topics \(response.fcmTopics), \(response.rejected.count) rejected)"
+            return "registered (fcm_delivery \(response.fcmDelivery.rawValue), \(response.rejected.count) rejected)"
         case .deleted:
             return "deleted"
         case .notFound:
             return "not found"
-        case .failed(let reason):
-            return "failed (\(reason))"
+        case .failed(let error):
+            return "failed (\(error.reason), code \(error.code.map { String($0) } ?? "-"))"
         }
-    }
-
-    private static func rejoinFcmTopics(_ state: inout DeviceState) -> SwitchActions {
-        var actions = SwitchActions()
-        if state.tokenDelivery || state.leftFcmTopics {
-            actions.subscribeFcmTopics = true
-            actions.pollAllLater = true
-        }
-        state.tokenDelivery = false
-        state.leftFcmTopics = false
-        return actions
     }
 }

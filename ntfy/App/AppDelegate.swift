@@ -98,28 +98,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         }
     }
     
-    /// Executed when a background notification arrives: `register_request` re-registers the device, `poll_request`
-    /// with `poll_scope: "all"` (token delivery) or a push on the "~poll" topic (FCM topics) polls all subscriptions.
-    /// Alert pushes and `poll_request` with a `poll_id` are handled by the NSE.
+    /// Executed when a background notification arrives on the "~poll" topic. This is used to trigger polling of local topics.
     /// See https://developer.apple.com/documentation/usernotifications/setting_up_a_remote_notification_server/pushing_background_updates_to_your_app
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable : Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         Log.d(tag, "Background notification received", userInfo)
 
-        // Re-register if the server asks for it (expiry, emergency hatch)
-        let event = userInfo["event"] as? String
-        if event == DeviceRegistrar.registerRequestEvent {
-            DeviceRegistrar.shared.registerRequested {
-                completionHandler(.noData)
-            }
-            return
-        }
-
         // Exit out early if this message is not expected
         let topic = userInfo["topic"] as? String ?? ""
-        let pollScope = userInfo[DeviceRegistrar.pollScopeKey] as? String
-        let pollsAll = topic == DeviceRegistrar.pollTopic
-            || (event == DeviceRegistrar.pollRequestEvent && pollScope == DeviceRegistrar.pollScopeAll)
-        guard pollsAll else {
+        if topic != DeviceRegistrar.pollTopic {
             completionHandler(.noData)
             return
         }

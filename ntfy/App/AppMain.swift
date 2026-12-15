@@ -29,9 +29,12 @@ struct AppMain: App {
                     store.hardRefresh()
                     delegate.refreshNotificationSettings()
 
-                    // Catch up on anything a dropped or coalesced push missed, and refresh the registration if due
+                    // Catch up on anything a dropped push missed (token sends are not retried), and refresh the registration if due
                     delegate.pollAll { _ in }
-                    DeviceRegistrar.shared.registerIfDue()
+                    DeviceRegistrar.shared.appBecameActive()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    DeviceRegistrar.shared.appWillResignActive()
                 }
         }
     }

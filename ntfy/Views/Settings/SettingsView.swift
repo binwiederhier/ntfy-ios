@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var delegate: AppDelegate
     @State private var userDialog: UserDialog?
+    @AppStorage(DeviceRegistrar.prefKeyAlwaysTokenDelivery) private var alwaysTokenDelivery = false
     
     var body: some View {
         NavigationView {
@@ -33,6 +34,16 @@ struct SettingsView: View {
                     footer: Text("To access read-protected topics, you may add or edit users here. All topics for a given server will use the same user.")
                 ) {
                     UserTableView(dialog: $userDialog)
+                }
+                Section(
+                    header: Text("Experimental"),
+                    footer: Text("Receive notifications through this device's push token instead of Firebase topics, "
+                        + "whatever the server says. For testing only.")
+                ) {
+                    Toggle("Always use token delivery", isOn: $alwaysTokenDelivery)
+                        .onChange(of: alwaysTokenDelivery) { _ in
+                            DeviceRegistrar.shared.settingsChanged()
+                        }
                 }
                 Section(header: Text("About")) {
                     AboutView()
