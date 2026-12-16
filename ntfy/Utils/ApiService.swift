@@ -128,7 +128,7 @@ class ApiService {
             completionHandler(.failed(DeviceRegistrationError(reason: "cannot encode registration: \(error)")))
             return
         }
-        Log.d(tag, "Registering device (fcm_delivery \(registration.fcmDelivery.rawValue)) with \(registration.topics.count) topic(s) at \(url), user \(user?.username ?? "anonymous")")
+        Log.d(tag, "Registering device (delivery \(registration.delivery.rawValue)) with \(registration.topics.count) topic(s) at \(url), user \(user?.username ?? "anonymous")")
         newSession(timeout: 30).dataTask(with: request) { (data, response, error) in
             if let error {
                 completionHandler(.failed(DeviceRegistrationError(reason: error.localizedDescription)))
@@ -283,7 +283,7 @@ struct DeviceRegistrationRequest: Encodable, Equatable {
     let platform: String
     let version: String
     /// What the app does now; the server sends to the token only once this says `token`
-    let fcmDelivery: FcmDelivery
+    let delivery: FcmDelivery
     let topics: [DeviceTopic]
 
     enum CodingKeys: String, CodingKey {
@@ -291,7 +291,7 @@ struct DeviceRegistrationRequest: Encodable, Equatable {
         case fcmToken = "fcm_token"
         case platform
         case version
-        case fcmDelivery = "fcm_delivery"
+        case delivery
         case topics
     }
 }
@@ -310,20 +310,20 @@ struct DeviceRegistrationResponse: Decodable, Equatable {
     let success: Bool
     let id: String?
     /// What the server wants this device to do
-    let fcmDelivery: FcmDelivery
+    let requestedDelivery: FcmDelivery
     let rejected: [DeviceRejectedTopic]
 
     enum CodingKeys: String, CodingKey {
         case success
         case id
-        case fcmDelivery = "fcm_delivery"
+        case requestedDelivery = "requested_delivery"
         case rejected
     }
 
-    init(success: Bool, id: String?, fcmDelivery: FcmDelivery, rejected: [DeviceRejectedTopic]) {
+    init(success: Bool, id: String?, requestedDelivery: FcmDelivery, rejected: [DeviceRejectedTopic]) {
         self.success = success
         self.id = id
-        self.fcmDelivery = fcmDelivery
+        self.requestedDelivery = requestedDelivery
         self.rejected = rejected
     }
 
@@ -332,8 +332,8 @@ struct DeviceRegistrationResponse: Decodable, Equatable {
         success = try container.decodeIfPresent(Bool.self, forKey: .success) ?? false
         id = try container.decodeIfPresent(String.self, forKey: .id)
         // Missing or unknown counts as topic, so a server that doesn't know token delivery never takes us off FCM topics
-        let delivery = try? container.decodeIfPresent(String.self, forKey: .fcmDelivery)
-        fcmDelivery = delivery.flatMap { FcmDelivery(rawValue: $0) } ?? .topic
+        let delivery = try? container.decodeIfPresent(String.self, forKey: .requestedDelivery)
+        requestedDelivery = delivery.flatMap { FcmDelivery(rawValue: $0) } ?? .topic
         rejected = try container.decodeIfPresent([DeviceRejectedTopic].self, forKey: .rejected) ?? []
     }
 }

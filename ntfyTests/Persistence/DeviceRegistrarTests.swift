@@ -17,7 +17,7 @@ struct DeviceRegistrarTests {
     }
 
     private func registered(id: String = "d_new", wants: FcmDelivery) -> DeviceRegistrationOutcome {
-        .registered(DeviceRegistrationResponse(success: true, id: id, fcmDelivery: wants, rejected: []))
+        .registered(DeviceRegistrationResponse(success: true, id: id, requestedDelivery: wants, rejected: []))
     }
 
     private func failed(status: Int? = nil, code: Int? = nil, retryAfter: TimeInterval? = nil) -> DeviceRegistrationOutcome {
@@ -53,7 +53,7 @@ struct DeviceRegistrarTests {
         #expect(req.fcmToken == "tok1")
         #expect(req.platform == "ios")
         #expect(req.version == "1.10.0")
-        #expect(req.fcmDelivery == .token)
+        #expect(req.delivery == .token)
         #expect(Set(req.topics.map(\.topic)) == ["alerts", topicHash(baseUrl: selfHosted, topic: "backups")])
     }
 
@@ -67,7 +67,7 @@ struct DeviceRegistrarTests {
         #expect(!json.contains("\"id\""))
         #expect(json.contains("\"fcm_token\":\"tok1\""))
         #expect(json.contains("\"platform\":\"ios\""))
-        #expect(json.contains("\"fcm_delivery\":\"topic\""))
+        #expect(json.contains("\"delivery\":\"topic\""))
         #expect(json.contains("\"topics\":[{\"topic\":\"alerts\"}]"))
         #expect(!json.contains("muted_until"))
         #expect(!json.contains("min_priority"))
@@ -75,22 +75,22 @@ struct DeviceRegistrarTests {
 
         let withId = try #require(String(data: try JSONEncoder().encode(request(id: "d_x", delivery: .token)), encoding: .utf8))
         #expect(withId.contains("\"id\":\"d_x\""))
-        #expect(withId.contains("\"fcm_delivery\":\"token\""))
+        #expect(withId.contains("\"delivery\":\"token\""))
     }
 
     @Test func responseDecodesContractFields() throws {
-        let json = #"{"success": true, "id": "d_8fJ2", "fcm_delivery": "token", "rejected": [{"topic": "x", "code": 40301}]}"#
+        let json = #"{"success": true, "id": "d_8fJ2", "requested_delivery": "token", "rejected": [{"topic": "x", "code": 40301}]}"#
         let resp = try JSONDecoder().decode(DeviceRegistrationResponse.self, from: Data(json.utf8))
         #expect(resp.id == "d_8fJ2")
-        #expect(resp.fcmDelivery == .token)
+        #expect(resp.requestedDelivery == .token)
         #expect(resp.rejected == [DeviceRejectedTopic(topic: "x", code: 40301)])
     }
 
-    /// A 200 without (or with an unknown) fcm_delivery counts as topic.
-    @Test(arguments: [#"{"success": true, "id": "d_1"}"#, #"{"success": true, "fcm_delivery": "carrier-pigeon"}"#])
-    func responseWithoutFcmDeliveryMeansTopic(json: String) throws {
+    /// A 200 without (or with an unknown) requested_delivery counts as topic.
+    @Test(arguments: [#"{"success": true, "id": "d_1"}"#, #"{"success": true, "requested_delivery": "carrier-pigeon"}"#])
+    func responseWithoutRequestedDeliveryMeansTopic(json: String) throws {
         let resp = try JSONDecoder().decode(DeviceRegistrationResponse.self, from: Data(json.utf8))
-        #expect(resp.fcmDelivery == .topic)
+        #expect(resp.requestedDelivery == .topic)
         #expect(resp.rejected.isEmpty)
     }
 

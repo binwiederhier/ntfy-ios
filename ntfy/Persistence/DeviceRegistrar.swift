@@ -15,7 +15,7 @@ struct DeviceSubscription: Equatable {
 struct DeviceState: Codable, Equatable {
     /// Server-generated device id; a secret, sent with every registration once known
     var id: String?
-    /// What the app does now, and reports as `fcm_delivery`
+    /// What the app does now, and reports as `delivery`
     var delivery: FcmDelivery = .topic
     /// On token, leaving all FCM topics has not fully worked yet; retried on the next start
     var needsFcmUnsubscribe = false
@@ -484,7 +484,7 @@ extension DeviceRegistrar {
         let topics = Set(subscriptions.map { firebaseTopic(baseUrl: $0.baseUrl, topic: $0.topic) })
             .sorted()
             .map { DeviceTopic(topic: $0) }
-        return DeviceRegistrationRequest(id: id, fcmToken: fcmToken, platform: platform, version: version, fcmDelivery: delivery, topics: topics)
+        return DeviceRegistrationRequest(id: id, fcmToken: fcmToken, platform: platform, version: version, delivery: delivery, topics: topics)
     }
 
     /// The id is left out: the first response assigns it, which must not count as a change.
@@ -514,7 +514,7 @@ extension DeviceRegistrar {
         return now.timeIntervalSince(lastRegisteredAt) >= refreshInterval ? .register : .skip
     }
 
-    /// The switching rules (plan: "Switching"). `reported` is the fcm_delivery the request carried, `alwaysToken`
+    /// The switching rules (plan: "Switching"). `reported` is the delivery the request carried, `alwaysToken`
     /// the experimental setting that overrides the server's value.
     static func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState, reported: FcmDelivery, alwaysToken: Bool, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
         var next = state
@@ -526,7 +526,7 @@ extension DeviceRegistrar {
             }
             next.lastRegisteredAt = now
             next.fingerprint = fingerprint
-            let wanted: FcmDelivery = alwaysToken ? .token : response.fcmDelivery
+            let wanted: FcmDelivery = alwaysToken ? .token : response.requestedDelivery
             switch (state.delivery, wanted) {
             case (.topic, .token) where reported == .token:
                 // The server knows we're on token now; only then leave the FCM topics
@@ -621,7 +621,7 @@ extension DeviceRegistrar {
     private static func describe(_ outcome: DeviceRegistrationOutcome) -> String {
         switch outcome {
         case .registered(let response):
-            return "registered (fcm_delivery \(response.fcmDelivery.rawValue), \(response.rejected.count) rejected)"
+            return "registered (requested_delivery \(response.requestedDelivery.rawValue), \(response.rejected.count) rejected)"
         case .deleted:
             return "deleted"
         case .notFound:
