@@ -13,16 +13,30 @@ func topicAuthUrl(baseUrl: String, topic: String) -> String {
     return "\(normalizeBaseUrl(baseUrl))/\(topic)/auth"
 }
 
+/// Upstream topic of a subscription on another server, using the server's cached upstream topic key (if any).
 func topicHash(baseUrl: String, topic: String) -> String {
-    let data = Data(topicUrl(baseUrl: normalizeBaseUrl(baseUrl), topic: topic).utf8)
-    let digest = SHA256.hash(data: data)
+    return topicHash(baseUrl: baseUrl, topic: topic, key: Store.getUpstreamTopicKey(baseUrl: baseUrl))
+}
+
+/// SHA256 of "<baseUrl>/<topic>", or of "<baseUrl>/<topic>/<key>" if the server sets upstream-topic-key.
+/// Must match upstreamTopic in the ntfy server (server/server.go).
+func topicHash(baseUrl: String, topic: String, key: String?) -> String {
+    var url = topicUrl(baseUrl: normalizeBaseUrl(baseUrl), topic: topic)
+    if let key, !key.isEmpty {
+        url += "/\(key)"
+    }
+    let digest = SHA256.hash(data: Data(url.utf8))
     return digest.compactMap { String(format: "%02x", $0)}.joined()
 }
 
 func firebaseTopic(baseUrl: String, topic: String) -> String {
+    return firebaseTopic(baseUrl: baseUrl, topic: topic, key: Store.getUpstreamTopicKey(baseUrl: baseUrl))
+}
+
+func firebaseTopic(baseUrl: String, topic: String, key: String?) -> String {
     return normalizeBaseUrl(baseUrl) == normalizeBaseUrl(Config.appBaseUrl)
         ? topic
-        : topicHash(baseUrl: baseUrl, topic: topic)
+        : topicHash(baseUrl: baseUrl, topic: topic, key: key)
 }
 
 func normalizeBaseUrl(_ baseUrl: String) -> String {

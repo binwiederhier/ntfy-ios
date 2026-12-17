@@ -36,6 +36,7 @@ class Store: ObservableObject {
     static let autoDownload50MB = Constants.autoDownload50MB
     private static let sharedDefaults = UserDefaults(suiteName: Store.appGroup)!
     private static let sharedDefaultsKeyCriticalAlertsAuthorized = "criticalAlertsAuthorized"
+    private static let sharedDefaultsKeyUpstreamTopicKeyPrefix = "upstreamTopicKey:"
     // Loaded once and shared, so multiple stores (e.g. in-memory ones for previews and tests)
     // don't register duplicate entity descriptions for the same managed object subclasses.
     static let model: NSManagedObjectModel = {
@@ -442,6 +443,21 @@ class Store: ObservableObject {
 
     static func saveCriticalAlertsAuthorized(_ enabled: Bool) {
         sharedDefaults.set(enabled, forKey: sharedDefaultsKeyCriticalAlertsAuthorized)
+    }
+
+    /// The server's upstream_topic_key from /v1/config, or nil if the server has none or it is not known yet.
+    /// In the shared defaults, so the notification service extension uses the same key.
+    static func getUpstreamTopicKey(baseUrl: String) -> String? {
+        sharedDefaults.string(forKey: sharedDefaultsKeyUpstreamTopicKeyPrefix + normalizeBaseUrl(baseUrl))
+    }
+
+    static func saveUpstreamTopicKey(baseUrl: String, key: String?) {
+        let defaultsKey = sharedDefaultsKeyUpstreamTopicKeyPrefix + normalizeBaseUrl(baseUrl)
+        if let key, !key.isEmpty {
+            sharedDefaults.set(key, forKey: defaultsKey)
+        } else {
+            sharedDefaults.removeObject(forKey: defaultsKey)
+        }
     }
 
     func shouldAutoDownloadAttachment(_ attachment: MessageAttachment) -> Bool {
