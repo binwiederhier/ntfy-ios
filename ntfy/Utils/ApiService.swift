@@ -113,7 +113,7 @@ class ApiService {
     }
 
     /// Registers the device's full state with the app server (POST /v1/devices). A 404 means an old server
-    /// without token delivery (or a lost row); any other non-2xx carries its status, ntfy error code and Retry-After.
+    /// without device delivery (or a lost row); any other non-2xx carries its status, ntfy error code and Retry-After.
     func registerDevice(_ registration: DeviceRegistrationRequest, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
         guard let url = URL(string: devicesUrl(baseUrl: Config.appBaseUrl)) else {
             completionHandler(.failed(DeviceRegistrationError(reason: "bad URL")))
@@ -270,25 +270,27 @@ struct AuthCheckResponse: Codable {
     }
 }
 
-/// What the app does (request) or what the server wants (response): FCM topics, or sends to the device's token.
+/// What the app does (request) or what the server wants (response): FCM topics, or sends to this device's
+/// Firebase installation ID (FID).
 enum FcmDelivery: String, Codable, Equatable {
     case topic
-    case token
+    case device
 }
 
 /// Full device state for POST /v1/devices. A nil `id` is omitted (first registration).
 struct DeviceRegistrationRequest: Encodable, Equatable {
     var id: String?
-    let fcmToken: String
+    /// Firebase installation ID (FID), which FCM sends to; registration tokens are deprecated
+    let fid: String
     let platform: String
     let version: String
-    /// What the app does now; the server sends to the token only once this says `token`
+    /// What the app does now; the server sends to the FID only once this says `device`
     let delivery: FcmDelivery
     let topics: [DeviceTopic]
 
     enum CodingKeys: String, CodingKey {
         case id
-        case fcmToken = "fcm_token"
+        case fid
         case platform
         case version
         case delivery
@@ -331,7 +333,7 @@ struct DeviceRegistrationResponse: Decodable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         success = try container.decodeIfPresent(Bool.self, forKey: .success) ?? false
         id = try container.decodeIfPresent(String.self, forKey: .id)
-        // Missing or unknown counts as topic, so a server that doesn't know token delivery never takes us off FCM topics
+        // Missing or unknown counts as topic, so a server that doesn't know device delivery never takes us off FCM topics
         let delivery = try? container.decodeIfPresent(String.self, forKey: .requestedDelivery)
         requestedDelivery = delivery.flatMap { FcmDelivery(rawValue: $0) } ?? .topic
         rejected = try container.decodeIfPresent([DeviceRejectedTopic].self, forKey: .rejected) ?? []

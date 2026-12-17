@@ -2,7 +2,7 @@ import Foundation
 import FirebaseMessaging
 
 /// Manager to combine persisting a subscription to the data store and subscribing to Firebase.
-/// This is to centralize the logic in one place. Once the app is on token delivery, subscribing no longer
+/// This is to centralize the logic in one place. Once the app is on device delivery, subscribing no longer
 /// touches FCM topics; the device registration carries the new state instead.
 struct SubscriptionManager {
     private let tag = "SubscriptionManager"
@@ -30,7 +30,7 @@ struct SubscriptionManager {
     func unsubscribe(_ subscription: Subscription) {
         Log.d(tag, "Unsubscribing from \(subscription.urlString())")
         DispatchQueue.main.async {
-            // Unsubscribe from the FCM topic even on token delivery: if leaving all FCM topics failed earlier,
+            // Unsubscribe from the FCM topic even on device delivery: if leaving all FCM topics failed earlier,
             // the retry on launch only sees the remaining subscriptions and would leave this one behind.
             if let baseUrl = subscription.baseUrl, let topic = subscription.topic {
                 let firebaseTopicName = firebaseTopic(baseUrl: baseUrl, topic: topic)

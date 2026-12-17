@@ -269,14 +269,15 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
 }
 
 extension AppDelegate: MessagingDelegate {
-    /// Firebase calls this on every launch and whenever the token changes. The registrar re-subscribes FCM topics
-    /// while the app is still on them (as before token delivery), and registers the token if needed.
-    func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
-        guard let fcmToken = fcmToken, !fcmToken.isEmpty else {
-            Log.w(tag, "Firebase token missing")
+    /// Firebase calls this on every launch and whenever the Firebase installation ID (FID) changes, since
+    /// FirebaseMessagingInstallationIdEnabled is on (Info.plist). The registrar re-subscribes FCM topics while the
+    /// app is still on them (the new FID has none), and registers the FID if needed.
+    func messaging(_ messaging: Messaging, didReceiveRegistration installationId: String?) {
+        guard let fid = installationId, !fid.isEmpty else {
+            Log.w(tag, "Firebase installation ID missing")
             return
         }
-        Log.d(tag, "Firebase token received: \(fcmToken.prefix(12))...")
-        DeviceRegistrar.shared.tokenReceived(fcmToken)
+        Log.d(tag, "Firebase installation ID received: \(fid.prefix(8))...")
+        DeviceRegistrar.shared.fidReceived(fid)
     }
 }

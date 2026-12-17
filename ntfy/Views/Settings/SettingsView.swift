@@ -6,7 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var delegate: AppDelegate
     @State private var userDialog: UserDialog?
-    @AppStorage(DeviceRegistrar.prefKeyAlwaysTokenDelivery) private var alwaysTokenDelivery = false
+    @AppStorage(DeviceRegistrar.prefKeyAlwaysDeviceDelivery) private var alwaysDeviceDelivery = false
     
     var body: some View {
         NavigationView {
@@ -37,11 +37,11 @@ struct SettingsView: View {
                 }
                 Section(
                     header: Text("Experimental"),
-                    footer: Text("Receive notifications through this device's push token instead of Firebase topics, "
+                    footer: Text("Receive notifications sent to this device directly instead of through Firebase topics, "
                         + "whatever the server says. For testing only.")
                 ) {
-                    Toggle("Always use token delivery", isOn: $alwaysTokenDelivery)
-                        .onChange(of: alwaysTokenDelivery) { _ in
+                    Toggle("Always use device delivery", isOn: $alwaysDeviceDelivery)
+                        .onChange(of: alwaysDeviceDelivery) { _ in
                             DeviceRegistrar.shared.settingsChanged()
                         }
                 }
