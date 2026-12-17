@@ -496,7 +496,7 @@ class Store: ObservableObject {
         existingRequest.predicate = NSPredicate(format: "id IN %@", ids)
         let existingNotifications = try context.fetch(existingRequest)
         let existingIDs = Set(existingNotifications.compactMap(\.id))
-        let newMessages = messages.filter { !existingIDs.contains($0.id) }
+        let newMessages = messages.filter { $0.event != "message_delete" && !existingIDs.contains($0.id) }
 
         guard !newMessages.isEmpty else {
             if let lastMessage = messages.last {
