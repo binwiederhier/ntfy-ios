@@ -22,9 +22,13 @@ else
 fi
 
 section "Property lists (plist, entitlements, pbxproj)"
-while read -r f; do
-    plutil -lint -s "$f" || fail "$f"
-done < <(files '*.plist' '*.entitlements' '*.pbxproj')
+if command -v plutil >/dev/null; then
+    while read -r f; do
+        plutil -lint -s "$f" || fail "$f"
+    done < <(files '*.plist' '*.entitlements' '*.pbxproj')
+else
+    echo "plutil not installed (macOS only), skipping"
+fi
 
 section "JSON (emoji data, asset catalogs, Package.resolved)"
 while read -r f; do
