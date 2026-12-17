@@ -280,7 +280,7 @@ enum FcmDelivery: String, Codable, Equatable {
 /// Full device state for POST /v1/devices. A nil `id` is omitted (first registration).
 struct DeviceRegistrationRequest: Encodable, Equatable {
     var id: String?
-    /// Firebase installation ID (FID), which FCM sends to; registration tokens are deprecated
+    /// Firebase installation ID (FID), which FCM sends to
     let fid: String
     let platform: String
     let version: String

@@ -66,7 +66,6 @@ struct DeviceRegistrarTests {
         let json = try #require(String(data: try JSONEncoder().encode(request()), encoding: .utf8))
         #expect(!json.contains("\"id\""))
         #expect(json.contains("\"fid\":\"fid1\""))
-        #expect(!json.contains("fcm_token"))
         #expect(json.contains("\"platform\":\"ios\""))
         #expect(json.contains("\"delivery\":\"topic\""))
         #expect(json.contains("\"topics\":[{\"topic\":\"alerts\"}]"))
@@ -339,21 +338,6 @@ struct DeviceRegistrarTests {
         let json = try #require(defaults.data(forKey: "deviceRegistration").flatMap { String(data: $0, encoding: .utf8) })
         #expect(!json.contains("d_x"))
         #expect(DeviceStateStore(defaults: defaults, idStore: idStore).load() == state)
-    }
-
-    @Test func legacyIdMovesFromUserDefaultsToIdStoreOnce() throws {
-        let (defaults, suite) = try freshDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let legacy = #"{"id": "d_legacy", "tokenDelivery": false, "leftFcmTopics": false, "refreshInterval": 86400}"#
-        defaults.set(Data(legacy.utf8), forKey: "deviceRegistration")
-        let idStore = MemoryDeviceIdStore()
-
-        let state = DeviceStateStore(defaults: defaults, idStore: idStore).load()
-        #expect(state.id == "d_legacy")
-        #expect(state.delivery == .topic)
-        #expect(idStore.id == "d_legacy")
-        let json = try #require(defaults.data(forKey: "deviceRegistration").flatMap { String(data: $0, encoding: .utf8) })
-        #expect(!json.contains("d_legacy"))
     }
 
     @Test func keychainIdStoreRoundTrip() {

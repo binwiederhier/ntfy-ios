@@ -137,16 +137,6 @@ final class DeviceStateStore {
         let data = defaults.data(forKey: DeviceStateStore.stateKey)
         var state = data.flatMap { try? JSONDecoder().decode(DeviceState.self, from: $0) } ?? DeviceState()
         state.id = idStore.load()
-
-        // Earlier builds kept the id in UserDefaults; move it to the Keychain once
-        if let data, let legacy = try? JSONDecoder().decode(LegacyDeviceState.self, from: data), let legacyId = legacy.id {
-            if state.id == nil {
-                state.id = legacyId
-                idStore.save(legacyId)
-            }
-            save(state)
-            Log.d(tag, "Moved device id from UserDefaults to the Keychain")
-        }
         return state
     }
 
@@ -160,16 +150,12 @@ final class DeviceStateStore {
         }
         defaults.set(data, forKey: DeviceStateStore.stateKey)
     }
-
-    private struct LegacyDeviceState: Decodable {
-        let id: String?
-    }
 }
 
 /// Registers this device's Firebase installation ID (FID) and subscriptions with the app server (POST /v1/devices) and switches
 /// between FCM topic delivery and device delivery as the server says. All mutable state lives on the main queue.
 ///
-/// Design: ~/Code/plans/261127-device-token-delivery.md ("Registration API", "Switching", "App work (iOS)").
+/// Design: ~/Code/plans/261127-device-delivery.md ("Registration API", "Switching", "App work (iOS)").
 final class DeviceRegistrar {
     static let shared = DeviceRegistrar(store: Store.shared)
 
@@ -227,7 +213,7 @@ final class DeviceRegistrar {
     }
 
     /// Called from didReceiveRegistration, which Firebase calls on every launch and when the FID changes. FCM
-    /// topic subscriptions are not carried over to a new FID (or from the old token), so syncFcmTopics
+    /// topic subscriptions are not carried over to a new FID, so syncFcmTopics
     /// re-subscribes them while the app is on FCM topics.
     func fidReceived(_ fid: String) {
         DispatchQueue.main.async {
