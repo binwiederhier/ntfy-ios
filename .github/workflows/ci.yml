@@ -17,21 +17,28 @@ concurrency:
 env:
   # Pinned so a new SwiftLint or Xcode release can't break CI without a code change.
   SWIFTLINT_VERSION: 0.65.1
+  ACTIONLINT_VERSION: 1.7.12
   XCODE_VERSION: "26.6"
 
 jobs:
   lint:
-    runs-on: macos-26
+    # Linux runners queue far less than macOS ones. plutil is macOS-only, so the test job lints plists.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      LINUX_SOURCEKIT_LIB_PATH: /usr/share/swift/usr/lib
     steps:
       - uses: actions/checkout@v4
       - name: Install linters
         run: |
           curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" \
-            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/portable_swiftlint.zip"
+            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/swiftlint_linux_amd64.zip"
           unzip -q "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" actionlint
           echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
-          brew install shellcheck actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          command -v xmllint >/dev/null || sudo apt-get install -y --no-install-recommends libxml2-utils
       - name: Lint
         run: |
           swiftlint version
@@ -53,6 +60,9 @@ jobs:
         run: |
           sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app"
           xcodebuild -version
+
+      - name: Lint property lists
+        run: git ls-files -z '*.plist' '*.entitlements' '*.pbxproj' | xargs -0 plutil -lint -s
 
       - name: Write dummy GoogleService-Info.plist
         run: scripts/dummy-firebase-plist.sh
