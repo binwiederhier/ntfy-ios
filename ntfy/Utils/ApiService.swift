@@ -3,9 +3,14 @@ import Foundation
 class ApiService {
     static let shared = ApiService()
     static let userAgent = "ntfy/\(Config.version) (build \(Config.build); iOS \(Config.osVersion))"
-    
+
     private let tag = "ApiService"
-    
+    private let serverConfigStore: ServerConfigStore
+
+    init(serverConfigStore: ServerConfigStore = .shared) {
+        self.serverConfigStore = serverConfigStore
+    }
+
     func poll(subscription: Subscription, user: BasicUser?, completionHandler: @escaping ([Message]?, Error?) -> Void) {
         guard let url = URL(string: subscription.urlString()) else {
             completionHandler(nil, URLError(.badURL))
@@ -13,11 +18,11 @@ class ApiService {
         }
         let since = subscription.lastNotificationId ?? "all"
         let urlString = "\(url)/json?poll=1&since=\(since)"
-        
+
         Log.d(tag, "Polling from \(urlString) with user \(user?.username ?? "anonymous")")
         fetchJsonData(urlString: urlString, user: user, completionHandler: completionHandler)
     }
-    
+
     func poll(subscription: Subscription, messageId: String, user: BasicUser?, completionHandler: @escaping (Message?, Error?) -> Void) {
         poll(baseUrl: subscription.baseUrl ?? "?", topic: subscription.topic ?? "?", messageId: messageId, user: user, completionHandler: completionHandler)
     }
@@ -28,7 +33,7 @@ class ApiService {
             return
         }
         Log.d(tag, "Polling single message from \(url) with user \(user?.username ?? "anonymous")")
-        
+
         let request = newRequest(url: url, user: user)
         newSession(timeout: 30).dataTask(with: request) { (data, response, error) in
             if let error = error {
@@ -65,7 +70,7 @@ class ApiService {
         var request = newRequest(url: url, user: user)
 
         Log.d(tag, "Publishing to \(url)")
-        
+
         request.httpMethod = "POST"
         request.setValue(title, forHTTPHeaderField: "Title")
         request.setValue(String(priority), forHTTPHeaderField: "Priority")
@@ -80,7 +85,7 @@ class ApiService {
             completionHandler?()
         }.resume()
     }
-    
+
     func checkAuth(baseUrl: String, topic: String, user: BasicUser?, completionHandler: @escaping(AuthResult) -> Void) {
         guard let url = URL(string: topicAuthUrl(baseUrl: baseUrl, topic: topic)) else { return }
         let request = newRequest(url: url, user: user)
@@ -148,28 +153,48 @@ class ApiService {
             }
         }.resume()
     }
-    
-    private func newRequest(url: URL, user: BasicUser?) -> URLRequest {
+
+    func newRequest(url: URL, user: BasicUser?) -> URLRequest {
+        newRequest(url: url, authorization: user?.toHeader())
+    }
+
+    /// Every request to a ntfy server, including attachment downloads, is built here, so it
+    /// carries the server's custom headers.
+    func newRequest(url: URL, authorization: String?) -> URLRequest {
         var request = URLRequest(url: url)
+        // Custom headers are owned by the networking layer: look up by server, never threaded through call sites.
+        if let baseUrl = serverConfigStore.configuredBaseUrl(for: url) {
+            for (key, value) in serverConfigStore.getHeaders(baseUrl: baseUrl) where CustomHeaders.isSendable(key: key, value: value) {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+        }
+        // Set after the custom headers, so the ntfy user wins if a server somehow has both.
         request.setValue(ApiService.userAgent, forHTTPHeaderField: "User-Agent")
-        if let user = user {
-            request.setValue(user.toHeader(), forHTTPHeaderField: "Authorization")
+        if let authorization {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
         return request
     }
-    
+
     private func newSession(timeout: TimeInterval) -> URLSession {
         let sessionConfig = URLSessionConfiguration.default
         sessionConfig.timeoutIntervalForRequest = timeout
         sessionConfig.timeoutIntervalForResource = timeout
-        return URLSession(configuration: sessionConfig)
+        return ApiService.newSession(configuration: sessionConfig)
+    }
+
+    /// Every session the app opens to a ntfy server, or to the target of an HTTP action, is
+    /// created here, so each presents the server's client certificate when it asks for one. A
+    /// caller with a delegate of its own must forward challenges to ClientCertificateChallengeHandler.
+    static func newSession(configuration: URLSessionConfiguration, delegate: URLSessionDelegate? = nil) -> URLSession {
+        return URLSession(configuration: configuration, delegate: delegate ?? ClientCertificateChallengeHandler.shared, delegateQueue: nil)
     }
 }
 
 struct BasicUser {
     let username: String
     let password: String
-    
+
     func toHeader() -> String {
         return "Basic " + String(format: "%@:%@", username, password).data(using: String.Encoding.utf8)!.base64EncodedString()
     }
