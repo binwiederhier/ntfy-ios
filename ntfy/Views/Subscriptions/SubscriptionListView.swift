@@ -151,23 +151,38 @@ struct SubscriptionItemRowView: View {
     
     var body: some View {
         let totalNotificationCount = subscription.notificationCount()
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
+        let unreadNotificationCount = subscription.unreadNotificationCount()
+        HStack {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(subscription.displayName())
                     .font(.headline)
                     .bold()
                     .lineLimit(1)
                 Spacer()
-                Text(subscription.lastNotification()?.shortDateTime() ?? "")
+                Text("\(totalNotificationCount) notification\(totalNotificationCount != 1 ? "s" : "")")
                     .font(.subheadline)
-                    .foregroundColor(.gray)
-                Image(systemName: "chevron.forward")
-                    .font(.system(size: 12.0))
                     .foregroundColor(.gray)
             }
             Spacer()
-            Text("\(totalNotificationCount) notification\(totalNotificationCount != 1 ? "s" : "")")
-                .font(.subheadline)
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(subscription.lastNotification()?.shortDateTime() ?? "")
+                    .font(.subheadline)
+                    .foregroundColor(.gray)
+                Spacer()
+                // Unread count badge, like the Android app
+                if unreadNotificationCount > 0 {
+                    Text(unreadNotificationCount <= 99 ? "\(unreadNotificationCount)" : "99+")
+                        .font(.caption)
+                        .bold()
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(Capsule().fill(Color.accentColor))
+                        .accessibilityLabel("\(unreadNotificationCount) unread")
+                }
+            }
+            Image(systemName: "chevron.forward")
+                .font(.system(size: 12.0))
                 .foregroundColor(.gray)
         }
         .padding(.all, 4)
