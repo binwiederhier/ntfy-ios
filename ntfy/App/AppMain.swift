@@ -28,7 +28,27 @@ struct AppMain: App {
                     Log.d(tag, "App became active, refreshing objects")
                     store.hardRefresh()
                     delegate.refreshNotificationSettings()
+                    updateBadge()
                 }
+                .onReceive(
+                    NotificationCenter.default
+                        .publisher(for: .NSManagedObjectContextDidSave, object: store.context)
+                        .receive(on: DispatchQueue.main)
+                ) { _ in
+                    // Every read, delete, poll and unsubscribe saves this context, so the badge is updated here only.
+                    // The NSE saves in another process and sets the badge itself.
+                    updateBadge()
+                }
+        }
+    }
+
+    /// Sets the app icon badge to the total unread count.
+    private func updateBadge() {
+        let count = store.totalUnreadNotificationCount()
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(count)
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = count
         }
     }
 }

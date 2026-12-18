@@ -50,6 +50,14 @@ struct NotificationRowView: View {
                                 .scaledToFit()
                                 .frame(width: 16, height: 16)
                         }
+                        // Unread dot, after the date and priority like the Android app
+                        if notification.unread {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 10, height: 10)
+                                .padding(.leading, 3)
+                                .accessibilityLabel("Unread")
+                        }
                     }
                     Spacer()
                     if clickUrl != nil {

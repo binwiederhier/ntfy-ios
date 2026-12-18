@@ -8,7 +8,7 @@ import Testing
 struct ModelMigrationTests {
     /// Every earlier model version a build may have written (released or from main). When adding a model version,
     /// add the previous current one here.
-    static let shippedVersions = ["Model", "Model 2"]
+    static let shippedVersions = ["Model", "Model 2", "Model 3"]
 
     /// Loaded once and stripped of their subclasses before any store uses them: a second model claiming Subscription
     /// etc. would confuse Store's entity lookups. The current version is always Store.model, never a second load.
@@ -69,6 +69,10 @@ struct ModelMigrationTests {
         let subscription = NSEntityDescription.insertNewObject(forEntityName: "Subscription", into: old.viewContext)
         subscription.setValue("https://ntfy.sh", forKey: "baseUrl")
         subscription.setValue("garage", forKey: "topic")
+        let notification = NSEntityDescription.insertNewObject(forEntityName: "Notification", into: old.viewContext)
+        notification.setValue("migrate-me", forKey: "id")
+        notification.setValue("hello", forKey: "message")
+        notification.setValue(Int64(1653048956), forKey: "time")
         try old.viewContext.save()
         for store in old.persistentStoreCoordinator.persistentStores {
             try old.persistentStoreCoordinator.remove(store)
@@ -86,5 +90,9 @@ struct ModelMigrationTests {
         #expect(rows.first?.value(forKey: "topic") as? String == "garage")
         #expect(rows.first?.value(forKey: "customDisplayName") == nil)
         #expect(rows.first?.value(forKey: "criticalAlerts") as? Int16 == CriticalAlertsSetting.useGlobal.rawValue)
+
+        let migratedNotifications = try migrated.viewContext.fetch(NSFetchRequest<NSManagedObject>(entityName: "Notification"))
+        #expect(migratedNotifications.count == 1)
+        #expect((migratedNotifications.first?.value(forKey: "unread") as? NSNumber)?.boolValue == false)
     }
 }

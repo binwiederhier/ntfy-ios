@@ -40,6 +40,13 @@ extension Subscription {
         return notifications?.count ?? 0
     }
     
+    func unreadNotificationCount() -> Int {
+        guard let notifications else {
+            return 0
+        }
+        return notifications.compactMap { $0 as? Notification }.filter { $0.unread }.count
+    }
+    
     func lastNotification() -> Notification? {
         guard let notifications else {
             return nil

@@ -159,4 +159,40 @@ struct StoreTests {
         #expect(fetched.criticalAlertsSetting == .off)
         #expect(!store.context.hasChanges)
     }
+
+    @Test func newNotificationsAreUnread() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationsFromMessages: [message("a", time: 1), message("b", time: 2)], withSubscription: subscription)
+        #expect(subscription.unreadNotificationCount() == 2)
+        #expect(store.totalUnreadNotificationCount() == 2)
+    }
+
+    @Test func markAsReadClearsUnreadCount() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationsFromMessages: [message("a"), message("b"), message("c")], withSubscription: subscription)
+        store.markAsRead(allNotificationsFor: subscription)
+        #expect(subscription.unreadNotificationCount() == 0)
+        #expect(store.totalUnreadNotificationCount() == 0)
+    }
+
+    @Test func unreadCountSpansSubscriptions() throws {
+        let alerts = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        let stats = store.saveSubscription(baseUrl: "https://example.com", topic: "stats")
+        store.save(notificationsFromMessages: [message("a", time: 1), message("b", time: 2)], withSubscription: alerts)
+        store.save(notificationsFromMessages: [message("c", time: 1)], withSubscription: stats)
+        #expect(store.totalUnreadNotificationCount() == 3)
+        store.markAsRead(allNotificationsFor: alerts)
+        #expect(alerts.unreadNotificationCount() == 0)
+        #expect(stats.unreadNotificationCount() == 1)
+        #expect(store.totalUnreadNotificationCount() == 1)
+    }
+
+    /// Leaving a topic marks it read; the topic may just have been unsubscribed.
+    @Test func markAsReadIgnoresDeletedSubscription() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationsFromMessages: [message("a")], withSubscription: subscription)
+        store.delete(subscription: subscription)
+        store.markAsRead(allNotificationsFor: subscription)
+        #expect(store.totalUnreadNotificationCount() == 0)
+    }
 }

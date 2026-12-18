@@ -40,6 +40,10 @@ struct NotificationListView: View {
             .refreshable {
                 subscriptionManager.poll(subscription)
             }
+            .onDisappear {
+                // Unread dots stay visible while the topic is open, and clear once the user leaves it.
+                store.markAsRead(allNotificationsFor: subscription)
+            }
     }
     
     private var notificationList: some View {
