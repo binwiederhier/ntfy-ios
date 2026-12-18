@@ -39,6 +39,22 @@ struct StoreTests {
         #expect(subscription.lastNotificationId == "b")
     }
 
+    @Test(arguments: [true, false])
+    func deleteEventAdvancesCursorWithoutAddingBlankNotification(samePoll: Bool) {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        let deletion = Message(id: "b", time: 2, event: "message_delete", topic: "alerts")
+        if samePoll {
+            store.save(notificationsFromMessages: [message("a"), deletion], withSubscription: subscription)
+        } else {
+            store.save(notificationsFromMessages: [message("a")], withSubscription: subscription)
+            store.save(notificationsFromMessages: [deletion], withSubscription: subscription)
+        }
+
+        #expect(subscription.notificationCount() == 1)
+        #expect(subscription.lastNotification()?.id == "a")
+        #expect(subscription.lastNotificationId == "b")
+    }
+
     @Test func saveByTopicRequiresExistingSubscription() {
         #expect(!store.save(notificationFromMessage: message("a"), baseUrl: "https://example.com", topic: "missing"))
 
