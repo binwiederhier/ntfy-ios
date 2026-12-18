@@ -4,7 +4,24 @@
 <dict>
 	<key>AppBaseURL</key>
 	<string>$(APP_BASE_URL)</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>ntfy client certificate</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>io.heckel.ntfy.pkcs12</string>
+			</array>
+		</dict>
+	</array>
 	<key>FirebaseAppDelegateProxyEnabled</key>
+	<false/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
@@ -19,6 +36,30 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>ntfy client certificate</string>
+			<key>UTTypeIdentifier</key>
+			<string>io.heckel.ntfy.pkcs12</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ntfyp12</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-ntfy-pkcs12</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 </dict>
 </plist>

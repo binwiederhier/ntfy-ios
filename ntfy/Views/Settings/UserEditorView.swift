@@ -46,6 +46,11 @@ struct UserEditorView: View {
                         TextField("Service URL, e.g. https://ntfy.home.io", text: $baseUrl)
                             .disableAutocapitalization()
                             .disableAutocorrection(true)
+                        if hasAuthorizationHeader {
+                            Text("This server has a custom Authorization header, which a user would replace. Remove that header to add a user.")
+                                .font(.footnote)
+                                .foregroundColor(.red)
+                        }
                     }
                     TextField("Username", text: $username)
                         .disableAutocapitalization()
@@ -96,6 +101,15 @@ struct UserEditorView: View {
     private var isNewUser: Bool {
         selectedUser == nil
     }
+
+    /// Looks the headers up the way requests do, so `https://example.com:443` finds headers
+    /// saved for `https://example.com`, and headers saved for a path below the server count too.
+    private var hasAuthorizationHeader: Bool {
+        let headerStore = ServerConfigStore.shared
+        return headerStore.headerBaseUrls(reachingUserOf: baseUrl).contains { server in
+            CustomHeaders.hasAuthorization(headerStore.getHeaders(baseUrl: server))
+        }
+    }
     
     private func saveAction() {
         let finalPassword: String
@@ -119,6 +133,8 @@ struct UserEditorView: View {
             } else if username.isEmpty || password.isEmpty {
                 return false
             } else if store.getUser(baseUrl: baseUrl) != nil {
+                return false
+            } else if hasAuthorizationHeader {
                 return false
             }
         } else if username.isEmpty {

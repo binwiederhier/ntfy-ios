@@ -302,6 +302,11 @@ class Store: ObservableObject {
         return basicUser
     }
 
+    func getUserBaseUrls() -> [String] {
+        let request = User.fetchRequest()
+        return ((try? context.fetch(request)) ?? []).compactMap(\.baseUrl)
+    }
+
     func findSubscriptionMatch(forPollRequestTopic topic: String, preferredBaseUrl: String? = nil) -> (baseUrl: String, topic: String)? {
         var match: (baseUrl: String, topic: String)?
         context.performAndWait {
@@ -360,7 +365,7 @@ class Store: ObservableObject {
         context.delete(user)
         try? context.save()
     }
-    
+
     // MARK: Preferences
     
     func saveDefaultBaseUrl(baseUrl: String?) {

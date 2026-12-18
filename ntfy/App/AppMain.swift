@@ -21,6 +21,14 @@ struct AppMain: App {
                 .environmentObject(store)
                 .environmentObject(delegate)
                 .environment(\.managedObjectContext, store.context)
+                .onOpenURL { url in
+                    delegate.open(url)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    // Not at launch: a file that launches ntfy is already in the inbox then,
+                    // waiting to be opened.
+                    OpenedCertificateFile.removeLeftoverCopies()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     // Use this hook instead of applicationDidBecomeActive, see https://stackoverflow.com/a/68888509/1440785
                     // That post also explains how to start SwiftUI from AppDelegate if that's ever needed.
