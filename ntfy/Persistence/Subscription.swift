@@ -21,6 +21,10 @@ extension Subscription {
         if let customDisplayName = customDisplayName, !customDisplayName.isEmpty {
             return customDisplayName
         }
+        return defaultDisplayName()
+    }
+
+    func defaultDisplayName() -> String {
         return topicShortUrl(baseUrl: baseUrl ?? "?", topic: topic ?? "?")
     }
     
