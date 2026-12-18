@@ -436,6 +436,11 @@ class Store: ObservableObject {
         }
     }
 
+    /// True if critical alerts are on globally or for at least one topic.
+    func hasCriticalAlertsEnabled() -> Bool {
+        getCriticalAlertsEnabled() || (getSubscriptions() ?? []).contains { $0.criticalAlertsSetting == .on }
+    }
+
     static func getCriticalAlertsAuthorized() -> Bool {
         sharedDefaults.bool(forKey: sharedDefaultsKeyCriticalAlertsAuthorized)
     }
