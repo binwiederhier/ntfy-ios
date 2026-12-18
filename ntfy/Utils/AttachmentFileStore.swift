@@ -26,11 +26,7 @@ enum AttachmentFileStore {
         maxSize: Int64? = nil,
         onProgress: ((Int16) -> Void)? = nil
     ) async throws -> DownloadedAttachmentFile {
-        var request = URLRequest(url: remoteUrl)
-        request.setValue(ApiService.userAgent, forHTTPHeaderField: "User-Agent")
-        if let authorizationHeader {
-            request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
-        }
+        let request = ApiService.shared.newRequest(url: remoteUrl, authorization: authorizationHeader)
 
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30

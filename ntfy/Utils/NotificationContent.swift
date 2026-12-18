@@ -98,11 +98,7 @@ extension UNMutableNotificationContent {
             return
         }
 
-        var request = URLRequest(url: url)
-        request.setValue(ApiService.userAgent, forHTTPHeaderField: "User-Agent")
-        if let user = user {
-            request.setValue(user.toHeader(), forHTTPHeaderField: "Authorization")
-        }
+        let request = ApiService.shared.newRequest(url: url, user: user)
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
