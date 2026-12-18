@@ -311,5 +311,11 @@ extension AppDelegate: MessagingDelegate {
                 }
             }
         }
+
+        // Refresh the upstream topic key of each other server; this moves its Firebase topics if the key changed
+        let subscriptionManager = SubscriptionManager(store: store)
+        Set(store.getSubscriptions()?.compactMap { $0.baseUrl } ?? []).forEach { baseUrl in
+            subscriptionManager.refreshUpstreamTopicKey(baseUrl: baseUrl)
+        }
     }
 }

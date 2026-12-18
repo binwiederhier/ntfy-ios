@@ -55,6 +55,21 @@ struct StoreTests {
         #expect(match.topic == "alerts")
     }
 
+    @Test func pollRequestMatchesOnlyKeyedHashIfServerHasUpstreamTopicKey() throws {
+        let baseUrl = "https://keyed-poll-request.example.com"
+        Store.saveUpstreamTopicKey(baseUrl: baseUrl, key: "0123456789abcdef")
+        defer { Store.saveUpstreamTopicKey(baseUrl: baseUrl, key: nil) }
+        _ = store.saveSubscription(baseUrl: baseUrl, topic: "alerts")
+
+        let keyed = topicHash(baseUrl: baseUrl, topic: "alerts", key: "0123456789abcdef")
+        let match = try #require(store.findSubscriptionMatch(forPollRequestTopic: keyed))
+        #expect(match.baseUrl == baseUrl)
+
+        // Another server with the same base URL and topic, but without the key, must not match
+        let unkeyed = topicHash(baseUrl: baseUrl, topic: "alerts", key: nil)
+        #expect(store.findSubscriptionMatch(forPollRequestTopic: unkeyed) == nil)
+    }
+
     @Test func pollRequestPrefersRequestedBaseUrl() throws {
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "alerts")
         _ = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")

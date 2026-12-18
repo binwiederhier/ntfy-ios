@@ -81,6 +81,32 @@ class ApiService {
         }.resume()
     }
     
+    /// Fetches the server's upstream_topic_key from /v1/config. Returns "" if the server has none
+    /// (older servers don't send the field), and nil plus the error if the request fails.
+    func fetchUpstreamTopicKey(baseUrl: String, user: BasicUser?, completionHandler: @escaping (String?, Error?) -> Void) {
+        guard let url = URL(string: "\(normalizeBaseUrl(baseUrl))/v1/config") else {
+            completionHandler(nil, URLError(.badURL))
+            return
+        }
+        let request = newRequest(url: url, user: user)
+        newSession(timeout: 10).dataTask(with: request) { (data, response, error) in
+            if let error {
+                completionHandler(nil, error)
+                return
+            }
+            guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode), let data else {
+                completionHandler(nil, URLError(.badServerResponse))
+                return
+            }
+            do {
+                let config = try JSONDecoder().decode(ServerConfigResponse.self, from: data)
+                completionHandler(config.upstreamTopicKey ?? "", nil)
+            } catch {
+                completionHandler(nil, error)
+            }
+        }.resume()
+    }
+
     func checkAuth(baseUrl: String, topic: String, user: BasicUser?, completionHandler: @escaping(AuthResult) -> Void) {
         guard let url = URL(string: topicAuthUrl(baseUrl: baseUrl, topic: topic)) else { return }
         let request = newRequest(url: url, user: user)
@@ -179,6 +205,14 @@ enum AuthResult {
     case Success
     case Unauthorized
     case Error(String)
+}
+
+struct ServerConfigResponse: Decodable {
+    let upstreamTopicKey: String?
+
+    enum CodingKeys: String, CodingKey {
+        case upstreamTopicKey = "upstream_topic_key"
+    }
 }
 
 struct AuthCheckResponse: Codable {
