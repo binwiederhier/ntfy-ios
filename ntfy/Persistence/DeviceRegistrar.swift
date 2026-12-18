@@ -61,7 +61,7 @@ struct SwitchActions: Equatable {
     /// Back to topic: subscribe all FCM topics, then report `topic` only if every subscribe worked
     var subscribeFcmTopics = false
     var unsubscribeFcmTopics = false
-    /// Covers messages that fell between the two paths (replica lag), see the plan's "Switching"
+    /// Covers messages that fell between the two paths (replica lag), see "Switching" in ntfy#2251
     var pollAllLater = false
     var retry = false
     var retryAfter: TimeInterval?
@@ -121,6 +121,30 @@ final class KeychainDeviceIdStore: DeviceIdStore {
     }
 }
 
+/// The server calls the registrar makes: ApiService in the app, a fake in tests.
+protocol DeviceRegistrationClient {
+    func registerDevice(_ registration: DeviceRegistrationRequest, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void)
+    func deleteDevice(id: String, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void)
+}
+
+extension ApiService: DeviceRegistrationClient {}
+
+/// FCM topic subscribes: Firebase Messaging in the app, a fake in tests.
+protocol FcmTopicClient {
+    func subscribe(toTopic topic: String, completion: @escaping (Error?) -> Void)
+    func unsubscribe(fromTopic topic: String, completion: @escaping (Error?) -> Void)
+}
+
+struct FirebaseTopicClient: FcmTopicClient {
+    func subscribe(toTopic topic: String, completion: @escaping (Error?) -> Void) {
+        Messaging.messaging().subscribe(toTopic: topic, completion: completion)
+    }
+
+    func unsubscribe(fromTopic topic: String, completion: @escaping (Error?) -> Void) {
+        Messaging.messaging().unsubscribe(fromTopic: topic, completion: completion)
+    }
+}
+
 /// Loads and saves the DeviceState: the id in the DeviceIdStore, the rest as JSON in UserDefaults.
 final class DeviceStateStore {
     private static let stateKey = "deviceRegistration"
@@ -155,7 +179,7 @@ final class DeviceStateStore {
 /// Registers this device's Firebase installation ID (FID) and subscriptions with the app server (POST /v1/devices) and switches
 /// between FCM topic delivery and device delivery as the server says. All mutable state lives on the main queue.
 ///
-/// Design: ~/Code/plans/261127-device-delivery.md ("Registration API", "Switching", "App work (iOS)").
+/// Design: https://github.com/binwiederhier/ntfy/issues/2251 ("Registration API", "Switching", "App work (iOS)").
 final class DeviceRegistrar {
     static let shared = DeviceRegistrar(store: Store.shared)
 
@@ -180,6 +204,8 @@ final class DeviceRegistrar {
     private let store: Store
     private let defaults: UserDefaults
     private let stateStore: DeviceStateStore
+    private let client: DeviceRegistrationClient
+    private let fcm: FcmTopicClient
 
     /// Set by AppDelegate: polls all subscriptions since their lastNotificationId and shows what's new
     var pollAllHandler: (() -> Void)?
@@ -194,10 +220,18 @@ final class DeviceRegistrar {
     private var refreshItem: DispatchWorkItem?
     private var retryAttempt = 0
 
-    init(store: Store, defaults: UserDefaults = .standard, idStore: DeviceIdStore = KeychainDeviceIdStore()) {
+    init(
+        store: Store,
+        defaults: UserDefaults = .standard,
+        idStore: DeviceIdStore = KeychainDeviceIdStore(),
+        client: DeviceRegistrationClient = ApiService.shared,
+        fcm: FcmTopicClient = FirebaseTopicClient()
+    ) {
         self.store = store
         self.defaults = defaults
         self.stateStore = DeviceStateStore(defaults: defaults, idStore: idStore)
+        self.client = client
+        self.fcm = fcm
     }
 
     // MARK: Triggers
@@ -282,10 +316,11 @@ final class DeviceRegistrar {
             break
         case .register:
             inFlight = true
-            ApiService.shared.registerDevice(request, user: user) { outcome in
+            client.registerDevice(request, user: user) { outcome in
                 DispatchQueue.main.async {
                     if case .registered(let response) = outcome, !response.rejected.isEmpty {
-                        // TODO: Show a warning on rejected subscriptions ("no permission for push notifications")
+                        // Only logged for now: a rejected topic gets no device pushes, but the poll on open still fetches
+                        // its messages. A warning in the subscription list ("no permission for push") is a follow-up.
                         Log.w(self.tag, "Server rejected \(response.rejected.count) topic(s) for push", response.rejected.map { "\($0.topic) (\($0.code))" })
                     }
                     let (newState, actions) = DeviceRegistrar.decide(
@@ -301,7 +336,7 @@ final class DeviceRegistrar {
             }
         case .delete(let id):
             inFlight = true
-            ApiService.shared.deleteDevice(id: id, user: user) { outcome in
+            client.deleteDevice(id: id, user: user) { outcome in
                 DispatchQueue.main.async {
                     let (newState, actions) = DeviceRegistrar.decideAfterDelete(outcome, state: self.stateStore.load(), fingerprint: fingerprint, now: Date())
                     self.completed(outcome: outcome, newState: newState, actions: actions)
@@ -437,9 +472,9 @@ final class DeviceRegistrar {
                 group.leave()
             }
             if subscribe {
-                Messaging.messaging().subscribe(toTopic: topic, completion: done)
+                fcm.subscribe(toTopic: topic, completion: done)
             } else {
-                Messaging.messaging().unsubscribe(fromTopic: topic, completion: done)
+                fcm.unsubscribe(fromTopic: topic, completion: done)
             }
         }
         group.notify(queue: .main) {
@@ -502,7 +537,7 @@ extension DeviceRegistrar {
         return now.timeIntervalSince(lastRegisteredAt) >= refreshInterval ? .register : .skip
     }
 
-    /// The switching rules (plan: "Switching"). `reported` is the delivery the request carried, `alwaysDevice`
+    /// The switching rules ("Switching" in ntfy#2251). `reported` is the delivery the request carried, `alwaysDevice`
     /// the experimental setting that overrides the server's value.
     static func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState, reported: FcmDelivery, alwaysDevice: Bool, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
         var next = state

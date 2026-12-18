@@ -394,3 +394,221 @@ private final class MemoryDeviceIdStore: DeviceIdStore {
         self.id = id
     }
 }
+
+/// Server responses mapped to outcomes, without the network.
+struct DeviceRegistrationResponseMappingTests {
+    private func response(_ status: Int, headers: [String: String] = [:]) throws -> HTTPURLResponse {
+        try #require(HTTPURLResponse(url: URL(string: "https://ntfy.sh/v1/devices")!, statusCode: status, httpVersion: nil, headerFields: headers))
+    }
+
+    private func errorBody(_ code: Int) -> Data {
+        Data("{\"code\":\(code),\"http\":400,\"error\":\"test\"}".utf8)
+    }
+
+    @Test func registerOkDecodesResponse() throws {
+        let body = Data("{\"success\":true,\"id\":\"d_x\",\"requested_delivery\":\"device\",\"rejected\":[]}".utf8)
+        let outcome = DeviceRegistrationOutcome.fromRegisterResponse(try response(200), data: body)
+        #expect(outcome == .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .device, rejected: [])))
+    }
+
+    /// Released servers without /v1/devices (v2.38.4) treat "v1" as a disallowed topic: 400 with code 40010
+    @Test func missingEndpointIsNotFound() throws {
+        #expect(DeviceRegistrationOutcome.fromRegisterResponse(try response(404), data: nil) == .notFound)
+        #expect(DeviceRegistrationOutcome.fromRegisterResponse(try response(400), data: errorBody(40010)) == .notFound)
+        #expect(DeviceRegistrationOutcome.fromDeleteResponse(try response(400), data: errorBody(40010)) == .notFound)
+        #expect(DeviceRegistrationOutcome.fromDeleteResponse(try response(404), data: nil) == .notFound)
+    }
+
+    @Test func otherBadRequestIsAFailureWithItsCode() throws {
+        let outcome = DeviceRegistrationOutcome.fromRegisterResponse(try response(400), data: errorBody(40072))
+        #expect(outcome == .failed(DeviceRegistrationError(status: 400, code: 40072, reason: "HTTP 400")))
+    }
+
+    @Test func tooManyRequestsCarriesRetryAfter() throws {
+        let outcome = DeviceRegistrationOutcome.fromRegisterResponse(try response(429, headers: ["Retry-After": "120"]), data: errorBody(42901))
+        #expect(outcome == .failed(DeviceRegistrationError(status: 429, code: 42901, retryAfter: 120, reason: "HTTP 429")))
+    }
+
+    @Test func deleteOkIsDeleted() throws {
+        #expect(DeviceRegistrationOutcome.fromDeleteResponse(try response(200), data: nil) == .deleted)
+    }
+
+    /// Anything that isn't a clear "no endpoint" must stay a failure, or the registrar would leave device delivery
+    @Test func unusableResponsesAreFailures() throws {
+        let cases: [DeviceRegistrationOutcome] = [
+            .fromRegisterResponse(try response(200), data: nil),
+            .fromRegisterResponse(try response(200), data: Data("not json".utf8)),
+            .fromRegisterResponse(try response(400), data: nil),
+            .fromRegisterResponse(try response(400), data: Data("<html>".utf8)),
+            .fromDeleteResponse(try response(500), data: nil)
+        ]
+        for outcome in cases {
+            guard case .failed = outcome else {
+                Issue.record("expected .failed, got \(outcome)")
+                continue
+            }
+        }
+    }
+}
+
+/// The registrar end to end on the main queue, with fake server and FCM clients.
+@MainActor
+struct DeviceRegistrarFlowTests {
+    private let store = Store(inMemory: true)
+    private let client = FakeRegistrationClient()
+    private let fcm = FakeTopicClient()
+    private let idStore = MemoryDeviceIdStore()
+    private let suite = "DeviceRegistrarFlowTests.\(UUID().uuidString)"
+
+    private func registrar(state: DeviceState? = nil) throws -> DeviceRegistrar {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        if let state {
+            DeviceStateStore(defaults: defaults, idStore: idStore).save(state)
+        }
+        return DeviceRegistrar(store: store, defaults: defaults, idStore: idStore, client: client, fcm: fcm)
+    }
+
+    private func subscribe(_ topic: String = "alerts") {
+        _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: topic)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(2)
+        while !condition() && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// Lets queued main-queue work run, to check that nothing more happens
+    private func settle() async {
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+
+    @Test func registersOnceTheFidArrives() async throws {
+        subscribe()
+        let registrar = try registrar()
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { client.registered.count == 1 }
+        await settle()
+
+        #expect(client.registered.map(\.fid) == ["fid1"])
+        #expect(client.registered.map(\.delivery) == [.topic])
+        #expect(fcm.subscribed.contains(DeviceRegistrar.pollTopic))
+        #expect(registrar.usesFcmTopics)
+        #expect(idStore.id == "d_x")
+    }
+
+    @Test func triggersDuringARegistrationRunOnceAfterIt() async throws {
+        subscribe()
+        let registrar = try registrar()
+        registrar.fidReceived("fid1")
+        await waitUntil { client.pending.count == 1 }
+
+        registrar.settingsChanged()
+        registrar.settingsChanged()
+        await settle()
+        #expect(client.registered.count == 1)
+
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
+        client.pending.removeFirst()(.registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])))
+        await waitUntil { client.registered.count == 2 }
+        await settle()
+        #expect(client.registered.count == 2)
+    }
+
+    @Test func switchesToDeviceReportingFirstThenLeavingTopics() async throws {
+        subscribe()
+        let registrar = try registrar()
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .device, rejected: [])) }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { !fcm.unsubscribed.isEmpty }
+        await settle()
+
+        #expect(client.registered.map(\.delivery) == [.topic, .device])
+        #expect(fcm.unsubscribed.contains(DeviceRegistrar.pollTopic))
+        #expect(!registrar.usesFcmTopics)
+    }
+
+    /// Old or rolled-back server: back to FCM topics, then report topic
+    @Test func notFoundOnDeviceGoesBackToTopics() async throws {
+        subscribe()
+        var state = DeviceState()
+        state.id = "d_x"
+        state.delivery = .device
+        let registrar = try registrar(state: state)
+        client.reply = { _ in .notFound }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { client.registered.count == 2 }
+        await settle()
+
+        #expect(!fcm.subscribed.isEmpty)
+        #expect(client.registered.map(\.delivery) == [.device, .topic])
+        #expect(registrar.usesFcmTopics)
+    }
+
+    @Test func notFoundOnTopicDoesNotRetry() async throws {
+        subscribe()
+        let registrar = try registrar()
+        client.reply = { _ in .notFound }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { client.registered.count == 1 }
+        await settle()
+
+        #expect(client.registered.count == 1)
+        #expect(registrar.usesFcmTopics)
+    }
+
+    @Test func deletesTheRegistrationWhenNoSubscriptionsAreLeft() async throws {
+        var state = DeviceState()
+        state.id = "d_x"
+        let registrar = try registrar(state: state)
+
+        registrar.fidReceived("fid1")
+        await waitUntil { client.deleted.count == 1 }
+
+        #expect(client.deleted == ["d_x"])
+        #expect(client.registered.isEmpty)
+    }
+}
+
+private final class FakeRegistrationClient: DeviceRegistrationClient {
+    var registered: [DeviceRegistrationRequest] = []
+    var deleted: [String] = []
+    /// Completions held back while `reply` is nil
+    var pending: [(DeviceRegistrationOutcome) -> Void] = []
+    var reply: ((DeviceRegistrationRequest) -> DeviceRegistrationOutcome)?
+
+    func registerDevice(_ registration: DeviceRegistrationRequest, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
+        registered.append(registration)
+        if let reply {
+            completionHandler(reply(registration))
+        } else {
+            pending.append(completionHandler)
+        }
+    }
+
+    func deleteDevice(id: String, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
+        deleted.append(id)
+        completionHandler(.deleted)
+    }
+}
+
+private final class FakeTopicClient: FcmTopicClient {
+    var subscribed: [String] = []
+    var unsubscribed: [String] = []
+
+    func subscribe(toTopic topic: String, completion: @escaping (Error?) -> Void) {
+        subscribed.append(topic)
+        completion(nil)
+    }
+
+    func unsubscribe(fromTopic topic: String, completion: @escaping (Error?) -> Void) {
+        unsubscribed.append(topic)
+        completion(nil)
+    }
+}

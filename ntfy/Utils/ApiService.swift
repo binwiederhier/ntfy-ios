@@ -112,8 +112,8 @@ class ApiService {
         }.resume()
     }
 
-    /// Registers the device's full state with the app server (POST /v1/devices). A 404 means an old server
-    /// without device delivery (or a lost row); any other non-2xx carries its status, ntfy error code and Retry-After.
+    /// Registers the device's full state with the app server (POST /v1/devices). See DeviceRegistrationOutcome
+    /// for how the response maps to an outcome.
     func registerDevice(_ registration: DeviceRegistrationRequest, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
         guard let url = URL(string: devicesUrl(baseUrl: Config.appBaseUrl)) else {
             completionHandler(.failed(DeviceRegistrationError(reason: "bad URL")))
@@ -138,19 +138,7 @@ class ApiService {
                 completionHandler(.failed(DeviceRegistrationError(reason: "no HTTP response")))
                 return
             }
-            if httpResponse.statusCode == 404 {
-                completionHandler(.notFound)
-                return
-            }
-            guard (200..<300).contains(httpResponse.statusCode), let data else {
-                completionHandler(.failed(DeviceRegistrationError(httpResponse: httpResponse, data: data)))
-                return
-            }
-            do {
-                completionHandler(.registered(try JSONDecoder().decode(DeviceRegistrationResponse.self, from: data)))
-            } catch {
-                completionHandler(.failed(DeviceRegistrationError(reason: "cannot decode registration response: \(error)")))
-            }
+            completionHandler(.fromRegisterResponse(httpResponse, data: data))
         }.resume()
     }
 
@@ -172,13 +160,7 @@ class ApiService {
                 completionHandler(.failed(DeviceRegistrationError(reason: "no HTTP response")))
                 return
             }
-            if httpResponse.statusCode == 404 {
-                completionHandler(.notFound)
-            } else if (200..<300).contains(httpResponse.statusCode) {
-                completionHandler(.deleted)
-            } else {
-                completionHandler(.failed(DeviceRegistrationError(httpResponse: httpResponse, data: data)))
-            }
+            completionHandler(.fromDeleteResponse(httpResponse, data: data))
         }.resume()
     }
 
@@ -387,7 +369,37 @@ struct DeviceRegistrationError: Equatable {
 enum DeviceRegistrationOutcome: Equatable {
     case registered(DeviceRegistrationResponse)
     case deleted
-    /// Old server without /v1/devices, or the device row is gone
+    /// Server without /v1/devices (old, rolled back, or devices disabled), or the device row is gone
     case notFound
     case failed(DeviceRegistrationError)
+
+    /// Released servers without /v1/devices (up to v2.38.4) answer 400 with this code, since "v1" is a disallowed topic
+    static let missingEndpointCode = 40010
+
+    static func fromRegisterResponse(_ httpResponse: HTTPURLResponse, data: Data?) -> DeviceRegistrationOutcome {
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            return fromFailure(httpResponse, data: data)
+        }
+        guard let data else {
+            return .failed(DeviceRegistrationError(httpResponse: httpResponse, data: data))
+        }
+        do {
+            return .registered(try JSONDecoder().decode(DeviceRegistrationResponse.self, from: data))
+        } catch {
+            return .failed(DeviceRegistrationError(reason: "cannot decode registration response: \(error)"))
+        }
+    }
+
+    static func fromDeleteResponse(_ httpResponse: HTTPURLResponse, data: Data?) -> DeviceRegistrationOutcome {
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            return fromFailure(httpResponse, data: data)
+        }
+        return .deleted
+    }
+
+    private static func fromFailure(_ httpResponse: HTTPURLResponse, data: Data?) -> DeviceRegistrationOutcome {
+        let error = DeviceRegistrationError(httpResponse: httpResponse, data: data)
+        let missingEndpoint = error.status == 404 || (error.status == 400 && error.code == missingEndpointCode)
+        return missingEndpoint ? .notFound : .failed(error)
+    }
 }

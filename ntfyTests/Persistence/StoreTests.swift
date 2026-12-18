@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ntfy
 
@@ -78,6 +79,74 @@ struct StoreTests {
         #expect(saved.map(\.id) == ["a", "c"])
         #expect(subscription.notificationCount() == 3)
         #expect(subscription.lastNotificationId == "c")
+    }
+
+    private func deleteNotification(_ id: String, in subscription: Subscription) throws {
+        let notifications = subscription.notifications?.compactMap { $0 as? ntfy.Notification } ?? []
+        store.delete(notification: try #require(notifications.first { $0.id == id }))
+    }
+
+    /// Pushes don't move the cursor, so a pushed message deleted before the next poll must not come back from it.
+    @Test func deletedPushedMessageIsNotRestoredByPoll() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        try deleteNotification("a", in: subscription)
+
+        let saved = store.save(polledMessages: [message("a"), message("b")], withSubscription: subscription)
+        #expect(saved.map(\.id) == ["b"])
+        #expect(subscription.notificationCount() == 1)
+        #expect(subscription.lastNotificationId == "b")
+    }
+
+    /// Once a poll's cursor is past the deleted message, no later poll can return it, so the id is dropped.
+    /// (Re-polling "a" below only proves the id is gone; a real server wouldn't return it again.)
+    @Test func deletedIdIsForgottenOnceThePollPassesIt() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a", time: 1), withSubscription: subscription)
+        try deleteNotification("a", in: subscription)
+
+        #expect(store.save(polledMessages: [message("b", time: 2)], withSubscription: subscription).map(\.id) == ["b"])
+        #expect(store.save(polledMessages: [message("a", time: 1)], withSubscription: subscription).map(\.id) == ["a"])
+    }
+
+    @Test func deletedIdReturnedByAPollIsForgotten() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a", time: 5), withSubscription: subscription)
+        try deleteNotification("a", in: subscription)
+
+        #expect(store.save(polledMessages: [message("a", time: 5)], withSubscription: subscription).isEmpty)
+        #expect(store.save(polledMessages: [message("a", time: 5)], withSubscription: subscription).map(\.id) == ["a"])
+    }
+
+    /// A poll that doesn't reach the deleted message (empty, or a lagging replica) must keep its id.
+    @Test func deletedIdOutlivesAPollThatDoesNotReachIt() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a", time: 5), withSubscription: subscription)
+        try deleteNotification("a", in: subscription)
+
+        store.save(polledMessages: [], withSubscription: subscription)
+        store.save(polledMessages: [message("b", time: 3)], withSubscription: subscription)
+        #expect(store.save(polledMessages: [message("a", time: 5)], withSubscription: subscription).isEmpty)
+        #expect(subscription.notificationCount() == 1)
+    }
+
+    @Test func pushOfDeletedMessageIsSkipped() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        try deleteNotification("a", in: subscription)
+
+        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        #expect(subscription.notificationCount() == 0)
+    }
+
+    @Test func deletingAllNotificationsRemembersEachId() {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        store.save(notificationFromMessage: message("b"), withSubscription: subscription)
+        store.delete(allNotificationsFor: subscription)
+
+        let saved = store.save(polledMessages: [message("a"), message("b"), message("c")], withSubscription: subscription)
+        #expect(saved.map(\.id) == ["c"])
     }
 
     @Test func saveByTopicRequiresExistingSubscription() {

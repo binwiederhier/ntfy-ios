@@ -35,6 +35,8 @@ struct SettingsView: View {
                 ) {
                     UserTableView(dialog: $userDialog)
                 }
+                // Forces device delivery even where the server wants topics. A server without /v1/devices (old or rolled
+                // back) answers 404 or 400 (40010); the app then stays on, or goes back to, FCM topics.
                 Section(
                     header: Text("Experimental"),
                     footer: Text("Receive notifications sent to this device directly instead of through Firebase topics, "
