@@ -413,6 +413,11 @@ struct Message: Decodable {
         return userInfo
     }
     
+    /// The server cut the message to fit the push; the full one has to be fetched by its id
+    static func isTruncated(userInfo: [AnyHashable: Any]) -> Bool {
+        userInfo["truncated"] as? String == "1"
+    }
+
     static func from(userInfo: [AnyHashable: Any]) -> Message? {
         guard let id = userInfo["id"] as? String,
               let time = userInfo["time"] as? String,
@@ -422,8 +427,10 @@ struct Message: Decodable {
             Log.d(Store.tag, "Unknown or irrelevant message", userInfo)
             return nil
         }
-        let message = userInfo["message"] as? String
-        let title = userInfo["title"] as? String
+        // Device sends (ntfy#2251) carry title and message only in aps.alert, FCM topic sends in the data
+        let alert = (userInfo["aps"] as? [AnyHashable: Any])?["alert"] as? [AnyHashable: Any]
+        let message = userInfo["message"] as? String ?? alert?["body"] as? String
+        let title = userInfo["title"] as? String ?? alert?["title"] as? String
         let priority = Int16(userInfo["priority"] as? String ?? "3") ?? 3
         let tags = (userInfo["tags"] as? String ?? "").components(separatedBy: ",")
         let actions = userInfo["actions"] as? String

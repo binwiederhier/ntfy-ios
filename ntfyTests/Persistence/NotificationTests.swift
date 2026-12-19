@@ -34,6 +34,31 @@ struct NotificationTests {
         #expect(message.attachment == nil)
     }
 
+    /// Mirrors a device send (ntfy firebase/message.go toIOSAlertMessage): title and message only in aps.alert
+    @Test func parsesDevicePayloadFromApsAlert() throws {
+        var userInfo = payload()
+        userInfo.removeValue(forKey: "message")
+        userInfo.removeValue(forKey: "title")
+        userInfo["aps"] = ["alert": ["title": "Backup", "body": "Disk is full"], "mutable-content": 1]
+        let message = try #require(Message.from(userInfo: userInfo))
+        #expect(message.title == "Backup")
+        #expect(message.message == "Disk is full")
+        #expect(!Message.isTruncated(userInfo: userInfo))
+    }
+
+    @Test func dataFieldsWinOverApsAlert() throws {
+        var userInfo = payload()
+        userInfo["aps"] = ["alert": ["title": "Other", "body": "Other"]]
+        let message = try #require(Message.from(userInfo: userInfo))
+        #expect(message.title == "Backup")
+        #expect(message.message == "Disk is full")
+    }
+
+    @Test func truncatedFlag() {
+        #expect(Message.isTruncated(userInfo: payload(["truncated": "1"])))
+        #expect(!Message.isTruncated(userInfo: payload()))
+    }
+
     @Test func parsesPollRequestPayload() throws {
         let userInfo: [AnyHashable: Any] = [
             "id": "p1", "time": "1700000000", "event": "poll_request", "topic": "abcdef", "poll_id": "msg42"

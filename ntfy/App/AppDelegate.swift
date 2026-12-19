@@ -30,8 +30,9 @@ struct CriticalAlertsWarning {
 
 class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
     private let tag = "AppDelegate"
-    private let pollTopic = "~poll" // See ntfy server if ever changed
-    
+    // Main queue only
+    private var pollAllWaiters: [(Bool) -> Void] = []
+
     // Implements navigation from notifications, see https://stackoverflow.com/a/70731861/1440785
     @Published var selectedBaseUrl: String? = nil
     @Published private(set) var criticalAlertSetting: UNNotificationSetting = .notSupported
@@ -47,6 +48,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         // Register app permissions for push notifications
         UNUserNotificationCenter.current().delegate = self
         Messaging.messaging().delegate = self
+        DeviceRegistrar.shared.pollAllHandler = { [weak self] in
+            self?.pollAll { _ in }
+        }
         requestNotificationAuthorization()
         
         // Register too receive remote notifications
@@ -141,17 +145,38 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         
         // Exit out early if this message is not expected
         let topic = userInfo["topic"] as? String ?? ""
-        if topic != pollTopic {
+        if topic != DeviceRegistrar.pollTopic {
             completionHandler(.noData)
             return
         }
+        pollAll { didReceiveNewData in
+            completionHandler(didReceiveNewData ? .newData : .noData)
+        }
+    }
 
-        // Poll and show new messages as notifications
+    /// Polls all subscriptions since their lastNotificationId. New messages are shown as notifications unless
+    /// the app is active (the user sees them in the list). Calls during a running poll share its result.
+    func pollAll(completionHandler: @escaping (Bool) -> Void) {
+        DispatchQueue.main.async {
+            self.pollAllWaiters.append(completionHandler)
+            guard self.pollAllWaiters.count == 1 else {
+                return
+            }
+            let notify = UIApplication.shared.applicationState != .active
+            self.pollAllSubscriptions(notify: notify) { didReceiveNewData in
+                let waiters = self.pollAllWaiters
+                self.pollAllWaiters = []
+                waiters.forEach { $0(didReceiveNewData) }
+            }
+        }
+    }
+
+    private func pollAllSubscriptions(notify: Bool, completionHandler: @escaping (Bool) -> Void) {
         let store = Store.shared
         let subscriptionManager = SubscriptionManager(store: store)
         let subscriptions = store.getSubscriptions() ?? []
         guard !subscriptions.isEmpty else {
-            completionHandler(.noData)
+            completionHandler(false)
             return
         }
 
@@ -171,13 +196,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
                         didReceiveNewData = true
                     }
                 }
+                guard notify else {
+                    group.leave()
+                    return
+                }
                 self.showNotificationsSequentially(baseUrl: baseUrl, messages: messages) {
                     group.leave()
                 }
             }
         }
         group.notify(queue: .main) {
-            completionHandler(didReceiveNewData ? .newData : .noData)
+            completionHandler(resultQueue.sync { didReceiveNewData })
         }
     }
     
@@ -280,36 +309,15 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
 }
 
 extension AppDelegate: MessagingDelegate {
-    func messaging(_ messaging: Messaging, didReceiveRegistrationToken fcmToken: String?) {
-        if let fcmToken = fcmToken, !fcmToken.isEmpty {
-            Log.d(tag, "Firebase token received: \(fcmToken.prefix(12))...")
-        } else {
-            Log.w(tag, "Firebase token missing")
+    /// Firebase calls this on every launch and whenever the Firebase installation ID (FID) changes, since
+    /// FirebaseMessagingInstallationIdEnabled is on (Info.plist). The registrar re-subscribes FCM topics while the
+    /// app is still on them (the new FID has none), and registers the FID if needed.
+    func messaging(_ messaging: Messaging, didReceiveRegistration installationId: String?) {
+        guard let fid = installationId, !fid.isEmpty else {
+            Log.w(tag, "Firebase installation ID missing")
+            return
         }
-        
-        // Subscribe to ~poll topic
-        Messaging.messaging().subscribe(toTopic: pollTopic) { error in
-            if let error {
-                Log.e(self.tag, "Firebase subscribe failed for \(self.pollTopic)", error)
-            } else {
-                Log.d(self.tag, "Firebase subscribe succeeded for \(self.pollTopic)")
-            }
-        }
-        
-        // Re-subscribe to Firebase for all topics
-        let store = Store.shared
-        store.getSubscriptions()?.forEach{ subscription in
-            if let baseUrl = subscription.baseUrl, let topic = subscription.topic {
-                let firebaseTopicName = firebaseTopic(baseUrl: baseUrl, topic: topic)
-                Log.d(tag, "Re-subscribing to topic \(baseUrl)/\(topic)")
-                Messaging.messaging().subscribe(toTopic: firebaseTopicName) { error in
-                    if let error {
-                        Log.e(self.tag, "Firebase subscribe failed for \(firebaseTopicName)", error)
-                    } else {
-                        Log.d(self.tag, "Firebase subscribe succeeded for \(firebaseTopicName)")
-                    }
-                }
-            }
-        }
+        Log.d(tag, "Firebase installation ID received: \(fid.prefix(8))...")
+        DeviceRegistrar.shared.fidReceived(fid)
     }
 }

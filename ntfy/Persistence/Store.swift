@@ -23,6 +23,8 @@ class Store: ObservableObject {
     static let tag = "Store"
     static let appGroup = "group.io.heckel.ntfy" // Must match app group of ntfy = ntfyNSE targets
     static let modelName = "ntfy" // Must match .xdatamodeld folder
+    /// How far the poll cursor must be past a deleted message before a poll can't return it (docs/dev/delivery.md)
+    static let deletedIdWindow: Int64 = 3600
     static let prefKeyDefaultBaseUrl = "defaultBaseUrl"
     static let prefKeyAttachmentAutoDownloadMaxSize = "attachmentAutoDownloadMaxSize"
     static let prefKeyCriticalAlertsEnabled = "criticalAlertsEnabled"
@@ -195,8 +197,17 @@ class Store: ObservableObject {
     
     // MARK: Notifications
     
+    /// Saves a pushed message. Pushes never move `lastNotificationId` (the poll's `since`): a push for B
+    /// must not make the next poll skip an A whose push was dropped. Only polls move it.
     func save(notificationFromMessage message: Message, withSubscription subscription: Subscription) {
-        save(notificationsFromMessages: [message], withSubscription: subscription)
+        context.performAndWait {
+            do {
+                _ = try saveNotifications([message], withSubscription: subscription, source: .push)
+            } catch let error {
+                Log.w(Store.tag, "Cannot store notification (fromMessage)", error)
+                rollbackAndRefresh()
+            }
+        }
     }
 
     func save(notificationFromMessage message: Message, baseUrl: String, topic: String) -> Bool {
@@ -206,7 +217,7 @@ class Store: ObservableObject {
                 guard let subscription = try fetchSubscription(baseUrl: baseUrl, topic: topic) else {
                     return
                 }
-                try saveNotifications([message], withSubscription: subscription)
+                _ = try saveNotifications([message], withSubscription: subscription, source: .push)
                 didSave = true
             } catch let error {
                 Log.w(Store.tag, "Cannot store notifications (fromMessages)", error)
@@ -216,23 +227,27 @@ class Store: ObservableObject {
         return didSave
     }
 
-    func save(notificationsFromMessages messages: [Message], withSubscription subscription: Subscription) {
-        guard !messages.isEmpty else { return }
-
+    /// Saves the result of a poll and moves `lastNotificationId` to its last message. Returns only the
+    /// messages that were not stored yet (e.g. by a push) and not deleted, so callers notify for those alone.
+    @discardableResult
+    func save(polledMessages messages: [Message], withSubscription subscription: Subscription) -> [Message] {
+        var saved: [Message] = []
         context.performAndWait {
             do {
-                try saveNotifications(messages, withSubscription: subscription)
+                saved = try saveNotifications(messages, withSubscription: subscription, source: .poll)
             } catch let error {
                 Log.w(Store.tag, "Cannot store notifications (fromMessages)", error)
                 rollbackAndRefresh()
             }
         }
+        return saved
     }
     
     func delete(notification: Notification) {
         context.performAndWait {
             Log.d(Store.tag, "Deleting notification \(notification.id ?? "")")
             deleteAttachmentLocalFile(for: notification)
+            rememberDeleted(notification, cursorTime: cursorTime(of: notification.subscription))
             context.delete(notification)
             try? context.save()
         }
@@ -242,8 +257,10 @@ class Store: ObservableObject {
         context.performAndWait {
             Log.d(Store.tag, "Deleting \(notifications.count) notification(s)")
             do {
+                let cursorTimes = Dictionary(Set(notifications.compactMap(\.subscription)).map { ($0.objectID, cursorTime(of: $0)) }) { first, _ in first }
                 notifications.forEach { notification in
                     deleteAttachmentLocalFile(for: notification)
+                    rememberDeleted(notification, cursorTime: notification.subscription.flatMap { cursorTimes[$0.objectID] } ?? nil)
                     context.delete(notification)
                 }
                 try context.save()
@@ -259,9 +276,11 @@ class Store: ObservableObject {
             guard let notifications = subscription.notifications else { return }
             Log.d(Store.tag, "Deleting all \(notifications.count) notification(s) for subscription \(subscription.urlString())")
             do {
+                let cursorTime = cursorTime(of: subscription)
                 notifications.forEach { notification in
                     guard let notification = notification as? Notification else { return }
                     deleteAttachmentLocalFile(for: notification)
+                    rememberDeleted(notification, cursorTime: cursorTime)
                     context.delete(notification)
                 }
                 try context.save()
@@ -521,20 +540,23 @@ class Store: ObservableObject {
         return try context.fetch(request).first
     }
 
-    private func saveNotifications(_ messages: [Message], withSubscription subscription: Subscription) throws {
+    private func saveNotifications(_ messages: [Message], withSubscription subscription: Subscription, source: SaveSource) throws -> [Message] {
         let ids = messages.map(\.id)
         let existingRequest = Notification.fetchRequest()
         existingRequest.predicate = NSPredicate(format: "id IN %@", ids)
         let existingNotifications = try context.fetch(existingRequest)
-        let existingIDs = Set(existingNotifications.compactMap(\.id))
-        let newMessages = messages.filter { !existingIDs.contains($0.id) }
+        let skippedIDs = Set(existingNotifications.compactMap(\.id)).union(try deletedIds(among: ids))
+        let newMessages = messages.filter { !skippedIDs.contains($0.id) }
 
-        guard !newMessages.isEmpty else {
-            if let lastMessage = messages.last {
-                subscription.lastNotificationId = lastMessage.id
-                try context.save()
+        if source == .poll {
+            movePollCursor(of: subscription, to: messages)
+            if let cursor = messages.last {
+                try forgetDeletedIds(of: subscription, passedBy: cursor.time)
             }
-            return
+        }
+        guard !newMessages.isEmpty else {
+            try context.save()
+            return []
         }
 
         for message in newMessages {
@@ -572,8 +594,44 @@ class Store: ObservableObject {
             subscription.addToNotifications(notification)
             Log.d(Store.tag, "Storing notification with ID \(notification.id ?? "<unknown>")")
         }
-        subscription.lastNotificationId = messages.last?.id
         try context.save()
+        return newMessages
+    }
+
+    private func movePollCursor(of subscription: Subscription, to messages: [Message]) {
+        guard let last = messages.last else { return }
+        subscription.lastNotificationId = last.id
+    }
+
+    /// Only polls move the cursor, so the next poll would store a deleted message again (docs/dev/delivery.md)
+    private func rememberDeleted(_ notification: Notification, cursorTime: Int64?) {
+        guard let id = notification.id, let subscription = notification.subscription else { return }
+        if let cursorTime, notification.time < cursorTime - Store.deletedIdWindow {
+            return
+        }
+        let deleted = DeletedNotification(context: context)
+        deleted.id = id
+        deleted.time = notification.time
+        deleted.subscription = subscription
+    }
+
+    private func cursorTime(of subscription: Subscription?) -> Int64? {
+        guard let subscription, let cursor = subscription.lastNotificationId else { return nil }
+        let request = Notification.fetchRequest()
+        request.predicate = NSPredicate(format: "id = %@ AND subscription = %@", cursor, subscription)
+        return (try? context.fetch(request).first)?.time
+    }
+
+    private func forgetDeletedIds(of subscription: Subscription, passedBy cursorTime: Int64) throws {
+        let passed = DeletedNotification.fetchRequest()
+        passed.predicate = NSPredicate(format: "subscription = %@ AND time < %lld", subscription, cursorTime - Store.deletedIdWindow)
+        try context.fetch(passed).forEach(context.delete)
+    }
+
+    private func deletedIds(among ids: [String]) throws -> Set<String> {
+        let request = DeletedNotification.fetchRequest()
+        request.predicate = NSPredicate(format: "id IN %@", ids)
+        return Set(try context.fetch(request).compactMap(\.id))
     }
 
     private func deleteAttachmentLocalFile(for notification: Notification) {
@@ -641,4 +699,10 @@ extension Store {
         subscription.notifications = NSSet(array: notifications)
         return subscription
     }
+}
+
+/// Where saved messages come from: pushes never move the poll cursor, polls do.
+private enum SaveSource {
+    case push
+    case poll
 }

@@ -29,6 +29,16 @@ struct AppMain: App {
                     store.hardRefresh()
                     delegate.refreshNotificationSettings()
                     updateBadge()
+
+                    // Device delivery only: catch up on pushes ntfy or APNs dropped, since device sends are not retried.
+                    // Topic delivery keeps only the poll it always had, at launch (SubscriptionListView.onAppear).
+                    if !DeviceRegistrar.shared.usesFcmTopics {
+                        delegate.pollAll { _ in }
+                    }
+                    DeviceRegistrar.shared.appBecameActive()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    DeviceRegistrar.shared.appWillResignActive()
                 }
                 .onReceive(
                     NotificationCenter.default
