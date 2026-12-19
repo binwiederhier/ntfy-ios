@@ -49,7 +49,8 @@ struct SettingsView: View {
                 }
                 Section(
                     header: Text("Delivery"),
-                    footer: Text("For troubleshooting. Long-press an ID to copy it. Share it only with the server's admin.")
+                    footer: Text("For troubleshooting. Long-press the device ID to copy it. Don't share it publicly: anyone with it "
+                        + "can change how this device gets notifications.")
                 ) {
                     DeviceDeliveryInfoView()
                 }
@@ -81,7 +82,7 @@ struct SettingsView: View {
     }
 }
 
-/// Delivery, device id and FID, shortened like the server logs them; the full value can be copied
+/// Delivery, the device id shortened like the server logs it (the full one can be copied), and whether there is an FID
 struct DeviceDeliveryInfoView: View {
     @State private var info: DeviceInfo?
 
@@ -89,7 +90,7 @@ struct DeviceDeliveryInfoView: View {
         Group {
             row("Delivery", value: info.map { $0.delivery == .device ? "Device" : "Firebase topics" })
             idRow("Device ID", value: info?.id, missing: "Not registered")
-            idRow("Firebase ID", value: info?.fid, missing: "Not received yet")
+            row("Firebase", value: info.map { $0.fid == nil ? "Not received yet" : "Ready" }) // The FID is never shown: it leads to the device ID
         }
         .onAppear {
             info = DeviceRegistrar.shared.info

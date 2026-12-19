@@ -53,7 +53,7 @@ struct DeviceInfo: Equatable {
     let id: String?
     let fid: String?
 
-    /// The first 8 characters, as the server logs ids; the full id or FID is enough to change the registration
+    /// The first 8 characters, as the server logs ids; the full id is enough to change the registration
     static func short(_ value: String?) -> String? {
         value.map { $0.count > 8 ? "\($0.prefix(8))…" : $0 }
     }
