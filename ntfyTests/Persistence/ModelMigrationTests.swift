@@ -89,7 +89,7 @@ struct ModelMigrationTests {
 
         let deleted = NSEntityDescription.insertNewObject(forEntityName: "DeletedNotification", into: migrated.viewContext)
         deleted.setValue("m1", forKey: "id")
-        deleted.setValue(Date(), forKey: "deletedAt")
+        deleted.setValue(Int64(5), forKey: "time")
         deleted.setValue(rows.first, forKey: "subscription")
         try migrated.viewContext.save()
     }

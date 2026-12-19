@@ -120,16 +120,36 @@ struct StoreTests {
         #expect(store.save(polledMessages: [message("b", time: 10)], withSubscription: subscription).isEmpty)
     }
 
-    @Test func deletedIdsExpireAfterTheRetentionOnAnyPoll() throws {
+    @Test func deletedIdIsForgottenOnceTheCursorIsAWindowPastIt() throws {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
-        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        store.save(notificationFromMessage: message("a", time: 5), withSubscription: subscription)
         try deleteNotification("a", in: subscription)
-        let remembered = try store.context.fetch(DeletedNotification.fetchRequest())
-        remembered.forEach { $0.deletedAt = Date().addingTimeInterval(-Store.deletedIdRetention - 60) }
 
-        store.save(polledMessages: [], withSubscription: subscription)
+        store.save(polledMessages: [message("b", time: 5 + Store.deletedIdWindow)], withSubscription: subscription)
+        #expect(try store.context.fetch(DeletedNotification.fetchRequest()).count == 1, "Not past the window yet")
+        store.save(polledMessages: [message("c", time: 6 + Store.deletedIdWindow)], withSubscription: subscription)
         #expect(try store.context.fetch(DeletedNotification.fetchRequest()).isEmpty)
-        #expect(store.save(polledMessages: [message("a")], withSubscription: subscription).map(\.id) == ["a"])
+    }
+
+    @Test func anotherTopicsCursorDoesNotForgetADeletedId() throws {
+        let alerts = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        let other = store.saveSubscription(baseUrl: "https://example.com", topic: "other")
+        store.save(notificationFromMessage: message("a", time: 5), withSubscription: alerts)
+        try deleteNotification("a", in: alerts)
+
+        store.save(polledMessages: [message("o", time: 5 + 10 * Store.deletedIdWindow)], withSubscription: other)
+        #expect(try store.context.fetch(DeletedNotification.fetchRequest()).count == 1)
+    }
+
+    /// Deleting old history (e.g. delete all) stores nothing: a poll can't return messages that far behind the cursor
+    @Test func deletingMessagesFarBehindTheCursorRemembersNothing() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(polledMessages: [message("old", time: 5), message("cur", time: 5 + 2 * Store.deletedIdWindow)], withSubscription: subscription)
+        store.save(notificationFromMessage: message("new", time: 6 + 2 * Store.deletedIdWindow), withSubscription: subscription)
+
+        store.delete(allNotificationsFor: subscription)
+        let remembered = try store.context.fetch(DeletedNotification.fetchRequest()).compactMap(\.id)
+        #expect(Set(remembered) == ["cur", "new"])
     }
 
     /// A poll that doesn't reach the deleted message (empty, or a lagging replica) keeps its id too.
