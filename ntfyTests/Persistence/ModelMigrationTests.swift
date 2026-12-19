@@ -8,7 +8,7 @@ import Testing
 struct ModelMigrationTests {
     /// Every earlier model version a build may have written (released or from main). When adding a model version,
     /// add the previous current one here.
-    static let shippedVersions = ["Model", "Model 2"]
+    static let shippedVersions = ["Model", "Model 2", "Model 3"]
 
     /// Loaded once and stripped of their subclasses before any store uses them: a second model claiming Subscription
     /// etc. would confuse Store's entity lookups. The current version is always Store.model, never a second load.
@@ -86,5 +86,11 @@ struct ModelMigrationTests {
         #expect(rows.first?.value(forKey: "topic") as? String == "garage")
         #expect(rows.first?.value(forKey: "customDisplayName") == nil)
         #expect(rows.first?.value(forKey: "criticalAlerts") as? Int16 == CriticalAlertsSetting.useGlobal.rawValue)
+
+        let deleted = NSEntityDescription.insertNewObject(forEntityName: "DeletedNotification", into: migrated.viewContext)
+        deleted.setValue("m1", forKey: "id")
+        deleted.setValue(Int64(5), forKey: "time")
+        deleted.setValue(rows.first, forKey: "subscription")
+        try migrated.viewContext.save()
     }
 }
