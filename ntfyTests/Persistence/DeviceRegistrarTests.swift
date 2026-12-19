@@ -556,16 +556,24 @@ struct DeviceRegistrarFlowTests {
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: topic)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(2)
-        while !condition() && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+    /// The registrar works in main-queue hops and the fakes answer at once, so draining the main queue runs it to
+    /// completion however slow the machine is (a wall-clock wait flaked on CI)
+    private func drainMainQueue(hops: Int = 1000, until condition: () -> Bool = { false }) async {
+        for _ in 0..<hops where !condition() {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
         }
     }
 
-    /// Lets queued main-queue work run, to check that nothing more happens
+    private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await drainMainQueue(until: condition)
+        #expect(condition(), "Never happened", sourceLocation: sourceLocation)
+    }
+
+    /// Runs all queued main-queue work, to check the end state or that nothing more happens
     private func settle() async {
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        await drainMainQueue(hops: 100)
     }
 
     @Test func registersOnceTheFidArrives() async throws {
@@ -780,6 +788,7 @@ struct DeviceRegistrarFlowTests {
 
         registrar.fidReceived("fid1")
         await waitUntil { !fcm.unsubscribed.isEmpty }
+        await settle()
         #expect(registrar.info == DeviceInfo(delivery: .device, id: "d_x", fid: "fid1"))
     }
 
