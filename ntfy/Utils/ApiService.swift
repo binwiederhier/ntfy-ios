@@ -80,15 +80,20 @@ class ApiService {
         request.setValue(String(priority), forHTTPHeaderField: "Priority")
         request.setValue(tags.joined(separator: ","), forHTTPHeaderField: "Tags")
         request.httpBody = message.data(using: String.Encoding.utf8)
-        newSession(timeout: 10).dataTask(with: request) { (_, response, error) in
+        newSession(timeout: 10).dataTask(with: request) { (data, response, error) in
             if let error {
                 Log.e(self.tag, "Error publishing message", error)
                 completionHandler?(error)
                 return
             }
-            guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
-                Log.e(self.tag, "Publishing message failed", response)
+            guard let httpResponse = response as? HTTPURLResponse else {
                 completionHandler?(URLError(.badServerResponse))
+                return
+            }
+            guard (200..<300).contains(httpResponse.statusCode) else {
+                let publishError = PublishError(httpResponse: httpResponse, data: data)
+                Log.e(self.tag, "Publishing message failed", publishError)
+                completionHandler?(publishError)
                 return
             }
             Log.d(self.tag, "Publishing message succeeded", response)
@@ -334,6 +339,21 @@ struct DeviceRegistrationResponse: Decodable, Equatable {
         let delivery = try? container.decodeIfPresent(String.self, forKey: .requestedDelivery)
         requestedDelivery = delivery.flatMap { FcmDelivery(rawValue: $0) } ?? .topic
         rejected = try container.decodeIfPresent([DeviceRejectedTopic].self, forKey: .rejected) ?? []
+    }
+}
+
+/// A publish the server refused, with its reason from the ntfy error body when there is one
+struct PublishError: LocalizedError {
+    let status: Int
+    let reason: String?
+
+    init(httpResponse: HTTPURLResponse, data: Data?) {
+        status = httpResponse.statusCode
+        reason = data.flatMap { try? JSONDecoder().decode(AuthCheckResponse.self, from: $0) }?.error
+    }
+
+    var errorDescription: String? {
+        reason.map { "The server answered \(status): \($0)" } ?? "The server answered \(status)"
     }
 }
 

@@ -149,6 +149,16 @@ struct ApiServiceTests {
         #expect((error != nil) == failed)
     }
 
+    /// The alert tells the user why: the status and the server's own reason
+    @Test func publishErrorNamesTheServersReason() async {
+        StubProtocol.reply = .init(status: 403, body: #"{"code":40301,"http":403,"error":"forbidden"}"#)
+
+        let error: Error? = await withCheckedContinuation { continuation in
+            api.publish(subscription: subscription(), user: nil, message: "body", title: "T") { continuation.resume(returning: $0) }
+        }
+        #expect(error?.localizedDescription == "The server answered 403: forbidden")
+    }
+
     @Test(arguments: [
         (200, #"{"success":true}"#, "success"),
         (200, #"{"success":false}"#, "error"),
