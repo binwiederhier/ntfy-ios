@@ -1,0 +1,82 @@
+name: Integration
+
+# The app in the simulator against a local ntfy server: device registration, delivery switching, polls and deleted
+# messages. Runs next to CI, so it doesn't hold up the unit tests. See docs/dev/testing.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  XCODE_VERSION: "26.6"
+  GO_VERSION: "1.26"
+  # ntfy with /v1/devices and the iOS device push (binwiederhier/ntfy#2315), and the last release without them
+  NTFY_REF: 0e0540b0aa3e981bda861e4db44b9ae1b05707d6
+  NTFY_OLD_REF: v2.38.4
+
+jobs:
+  integration:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      NTFY_SERVER: build/servers/ntfy
+      NTFY_OLD_SERVER: build/servers/ntfy-old
+      FIREBASE_KEY: build/servers/firebase.json
+      IOS_PUSH: build/servers/ios-push.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app"
+          xcodebuild -version
+
+      - name: Write dummy GoogleService-Info.plist
+        run: scripts/dummy-firebase-plist.sh
+
+      # Saved by the CI workflow on main; this job only reads it
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build
+          key: build-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-${{ hashFiles('ntfy.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: build-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-
+
+      - name: Cache ntfy servers
+        id: servers
+        uses: actions/cache@v4
+        with:
+          path: build/servers
+          key: ntfy-${{ runner.os }}-${{ env.NTFY_REF }}-${{ env.NTFY_OLD_REF }}-${{ hashFiles('scripts/integration/build-server.sh', 'scripts/integration/dump_ios_push_test.go') }}
+
+      - uses: actions/setup-go@v5
+        if: steps.servers.outputs.cache-hit != 'true'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build ntfy servers
+        if: steps.servers.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build/servers
+          scripts/integration/build-server.sh "$NTFY_REF" "$NTFY_SERVER" "$IOS_PUSH"
+          scripts/integration/build-server.sh "$NTFY_OLD_REF" "$NTFY_OLD_SERVER"
+          scripts/integration/fake-firebase-key.sh "$FIREBASE_KEY"
+
+      - name: Run integration tests
+        run: scripts/integration/run.sh
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-logs
+          path: build/integration
