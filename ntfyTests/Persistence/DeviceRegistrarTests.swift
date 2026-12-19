@@ -341,6 +341,12 @@ struct DeviceRegistrarTests {
         #expect(actions.retry)
     }
 
+    @Test(arguments: [("d_bo3uR8XMcaPRMpOz3VR2p96N", "d_bo3uR8…"), ("short", "short"), ("12345678", "12345678")])
+    func infoShortensIdsLikeTheServerLogs(value: String, expected: String) {
+        #expect(DeviceInfo.short(value) == expected)
+        #expect(DeviceInfo.short(nil) == nil)
+    }
+
     // MARK: State persistence
 
     /// A backup restored to another phone keeps UserDefaults but not the this-device-only id: no server row, so topics
@@ -764,6 +770,17 @@ struct DeviceRegistrarFlowTests {
         await settle()
 
         #expect(fcm.subscribed.contains(firebaseTopic(baseUrl: Config.appBaseUrl, topic: "late")))
+    }
+
+    @Test func infoShowsDeliveryIdAndFid() async throws {
+        subscribe()
+        let registrar = try registrar()
+        #expect(registrar.info == DeviceInfo(delivery: .topic, id: nil, fid: nil))
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .device, rejected: [])) }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { !fcm.unsubscribed.isEmpty }
+        #expect(registrar.info == DeviceInfo(delivery: .device, id: "d_x", fid: "fid1"))
     }
 
     @Test func deletesTheRegistrationWhenNoSubscriptionsAreLeft() async throws {

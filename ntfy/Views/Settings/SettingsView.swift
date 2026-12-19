@@ -47,6 +47,13 @@ struct SettingsView: View {
                             DeviceRegistrar.shared.settingsChanged()
                         }
                 }
+                Section(
+                    header: Text("Delivery"),
+                    footer: Text("For troubleshooting. Long-press an ID to copy it. Keep the IDs private: with them, anyone can change "
+                        + "how this device gets notifications.")
+                ) {
+                    DeviceDeliveryInfoView()
+                }
                 Section(header: Text("About")) {
                     AboutView()
                 }
@@ -72,6 +79,45 @@ struct SettingsView: View {
             )
         }
         .navigationViewStyle(StackNavigationViewStyle())
+    }
+}
+
+/// Delivery, device id and FID, shortened like the server logs them; the full value can be copied
+struct DeviceDeliveryInfoView: View {
+    @State private var info: DeviceInfo?
+
+    var body: some View {
+        Group {
+            row("Delivery", value: info.map { $0.delivery == .device ? "Device" : "Firebase topics" })
+            idRow("Device ID", value: info?.id, missing: "Not registered")
+            idRow("Firebase ID", value: info?.fid, missing: "Not received yet")
+        }
+        .onAppear {
+            info = DeviceRegistrar.shared.info
+        }
+    }
+
+    private func row(_ label: String, value: String?) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value ?? "")
+                .foregroundColor(.gray)
+        }
+    }
+
+    private func idRow(_ label: String, value: String?, missing: String) -> some View {
+        row(label, value: DeviceInfo.short(value) ?? missing)
+            .font(value == nil ? .body : .system(.body, design: .monospaced))
+            .contextMenu {
+                if let value {
+                    Button {
+                        UIPasteboard.general.string = value
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
+                }
+            }
     }
 }
 

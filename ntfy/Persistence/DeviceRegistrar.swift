@@ -48,6 +48,17 @@ struct DeviceState: Codable, Equatable {
     }
 }
 
+struct DeviceInfo: Equatable {
+    let delivery: FcmDelivery
+    let id: String?
+    let fid: String?
+
+    /// The first 8 characters, as the server logs ids. Both are secrets: with either, anyone can change the registration.
+    static func short(_ value: String?) -> String? {
+        value.map { $0.count > 8 ? "\($0.prefix(8))…" : $0 }
+    }
+}
+
 enum RegistrationPlan: Equatable {
     case skip
     case register
@@ -275,6 +286,13 @@ final class DeviceRegistrar {
     /// True while FCM topics carry the messages. SubscriptionManager subscribes new topics to FCM only then.
     var usesFcmTopics: Bool {
         stateStore.load().usesFcmTopics
+    }
+
+    /// For troubleshooting in Settings (main queue): the delivery, device id and FID the app has now
+    var info: DeviceInfo {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let state = stateStore.load()
+        return DeviceInfo(delivery: state.delivery, id: state.id, fid: fid)
     }
 
     /// Experimental setting: switch to device delivery whatever the server says
