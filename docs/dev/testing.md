@@ -54,8 +54,14 @@ push to `main`.
 ## Integration tests
 
 `DeviceDeliveryIntegrationTests` runs the app's real `DeviceRegistrar`, `ApiService` and `Store` against a local
-`ntfy serve`. It covers registration, the topic and device switch, a rollout flip in the server's database, an old
-server, polls and deleted messages (why those matter: [delivery.md](delivery.md)), and the server's real iOS push.
+`ntfy serve`. It covers:
+- registration, and the topic and device switch;
+- one phone's life across launches: a rollout to device, a rollback, the server losing the row, and removing the last
+  subscription;
+- a topic added on device delivery, 101 topics, and a topic the user can't read;
+- an old server;
+- polls and deleted messages (why those matter: [delivery.md](delivery.md));
+- the server's real iOS push, and a truncated one with the fetch of the full message.
 Firebase is faked on both ends:
 - the app's topic calls are recorded;
 - the server gets a throwaway key that can't reach Google, so a device send is checked in its log ("Queued Firebase

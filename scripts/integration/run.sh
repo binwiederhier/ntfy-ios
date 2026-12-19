@@ -27,7 +27,7 @@ wait_for() { # <seconds> <command...>: polls until the command succeeds
   done
 }
 
-start_server() { # <binary> <default delivery, or - for an old server> <state dir>
+start_server() { # <binary> <default delivery, or - for an old server> <state dir> [default access]
   rm -rf "$3"
   mkdir -p "$3"
   if [ "$2" = "-" ]; then
@@ -35,7 +35,7 @@ start_server() { # <binary> <default delivery, or - for an old server> <state di
       > "$3/server.log" 2>&1 &
   else
     "$1" --log-level debug serve --listen-http 127.0.0.1:$PORT --base-url http://127.0.0.1:$PORT \
-      --cache-file "$3/cache.db" --auth-file "$3/auth.db" --auth-default-access read-write \
+      --cache-file "$3/cache.db" --auth-file "$3/auth.db" --auth-default-access "${4:-read-write}" \
       --firebase-key-file "$FIREBASE_KEY" --firebase-default-delivery "$2" > "$3/server.log" 2>&1 &
   fi
   SERVER_PID=$!
@@ -106,6 +106,45 @@ scenario_rollout() {
   check "server: row delivery=device after the flip" is "select delivery from device where fid='fidRollout'" device
   check "server: one row for the device" is "select count(*) from device where fid='fidRollout'" 1
   check "server: a publish queues a device send" queued_device_send
+  db "update device set requested_delivery='topic' where fid='fidRollout'"
+  check "app: a rollback switches back to FCM topics" run_test rollout-3 rollbackSwitchesTheAppBackToTopics
+  check "server: row delivery=topic after the rollback" is "select delivery from device where fid='fidRollout'" topic
+  db "delete from device_topic where device_id in (select id from device where fid='fidRollout'); delete from device where fid='fidRollout'"
+  check "app: a lost row is registered again" run_test rollout-4 lostRowIsRegisteredAgain
+  check "server: one row again" is "select count(*) from device where fid='fidRollout'" 1
+  check "app: removing the last subscription deletes the registration" run_test rollout-5 removingTheLastSubscriptionDeletesTheRegistration
+  check "server: no row left" is "select count(*) from device where fid='fidRollout'" 0
+  stop_server
+}
+
+scenario_added() {
+  D=$WORK/added
+  start_server "$NTFY_SERVER" device "$D" || return
+  check "app: a subscription added on device delivery is registered" run_test added subscriptionAddedOnDeviceIsRegistered
+  check "server: both topics stored" is "select count(*) from device_topic t join device d on d.id=t.device_id where d.fid='fidAdded'" 2
+  stop_server
+}
+
+scenario_many() {
+  D=$WORK/many
+  start_server "$NTFY_SERVER" device "$D" || return
+  check "app: 101 topics (40070) keeps it on FCM topics" run_test many tooManyTopicsStaysOnTopics
+  check "server: no row" is "select count(*) from device where fid='fidMany'" 0
+  stop_server
+}
+
+scenario_rejected() {
+  D=$WORK/rejected
+  start_server "$NTFY_SERVER" topic "$D" deny-all || return
+  check "app: an unreadable topic is rejected, the rest registers" run_test rejected unreadableTopicIsRejected
+  check "server: row without the topic" is "select count(*) from device_topic t join device d on d.id=t.device_id where d.fid='fidRejected'" 0
+  stop_server
+}
+
+scenario_truncated() {
+  D=$WORK/truncated
+  start_server "$NTFY_SERVER" topic "$D" || return
+  check "app: a truncated push fetches the full message" run_test truncated truncatedPushFetchesTheFullMessage
   stop_server
 }
 
@@ -142,7 +181,7 @@ if [ "${SKIP_BUILD:-}" != 1 ]; then
   xcodebuild build-for-testing "${XCODE_FLAGS[@]}" -destination "$DESTINATION" APP_BASE_URL="http://127.0.0.1:$PORT" \
     > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }
 fi
-[ $# -gt 0 ] || set -- topic device rollout old poll replay payload
+[ $# -gt 0 ] || set -- topic device rollout added many rejected old poll replay payload truncated
 for s in "$@"; do
   echo "== $s"
   "scenario_$s"

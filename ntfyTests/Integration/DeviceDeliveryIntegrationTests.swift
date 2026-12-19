@@ -13,6 +13,8 @@ struct DeviceDeliveryIntegrationTests {
     private let store = Store(inMemory: true)
     private let client = RecordingClient()
     private let fcm = RecordingTopicClient()
+    /// The rollout scenarios are one phone's life across app launches, so they keep the id and state between runs
+    private let rolloutIdStore = KeychainDeviceIdStore(service: "io.heckel.ntfy.integration")
 
     private func registrar(suite: String, idStore: DeviceIdStore = MemoryIdStore()) throws -> DeviceRegistrar {
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -106,10 +108,10 @@ struct DeviceDeliveryIntegrationTests {
     /// in the server's database, and the next (forced) registration switches the app.
     @Test(.enabled(if: scenario == "rollout-1"))
     func rolloutStartsOnTopic() async throws {
-        KeychainDeviceIdStore(service: "io.heckel.ntfy.integration").save(nil) // A fresh phone, even after an earlier run
+        rolloutIdStore.save(nil) // A fresh phone, even after an earlier run
         UserDefaults(suiteName: "Integration.rollout")?.removePersistentDomain(forName: "Integration.rollout")
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
-        let registrar = try registrar(suite: "Integration.rollout", idStore: KeychainDeviceIdStore(service: "io.heckel.ntfy.integration"))
+        let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
         registrar.fidReceived("fidRollout")
         await waitUntil { client.outcomes.count == 1 && fcm.subscribed.contains("it-rollout") }
         await settle()
@@ -121,7 +123,7 @@ struct DeviceDeliveryIntegrationTests {
     @Test(.enabled(if: scenario == "rollout-2"))
     func rolloutFlipSwitchesToDevice() async throws {
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
-        let idStore = KeychainDeviceIdStore(service: "io.heckel.ntfy.integration")
+        let idStore = rolloutIdStore
         let registrar = try registrar(suite: "Integration.rollout", idStore: idStore)
         #expect(registrar.usesFcmTopics)
 
@@ -137,8 +139,143 @@ struct DeviceDeliveryIntegrationTests {
         #expect(!registrar.usesFcmTopics)
 
         _ = try await publish(topic: "it-rollout", message: "rollout send")
-        idStore.save(nil)
+    }
+
+    /// The server rolls the device back: the app subscribes its FCM topics again, then reports topic
+    @Test(.enabled(if: scenario == "rollout-3"))
+    func rollbackSwitchesTheAppBackToTopics() async throws {
+        _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
+        let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
+        #expect(!registrar.usesFcmTopics)
+
+        registrar.fidReceived("fidRollout")
+        registrar.settingsChanged()
+        await waitUntil { registrar.usesFcmTopics && client.outcomes.count == 2 }
+        await settle()
+
+        #expect(client.requests.map(\.delivery) == [.device, .topic])
+        #expect(fcm.subscribed.contains("it-rollout"))
+        #expect(fcm.subscribed.contains(DeviceRegistrar.pollTopic))
+    }
+
+    /// The server lost the row (deleted, or a restored database): the app's next registration makes a new one, and
+    /// the app keeps the id it gets back
+    @Test(.enabled(if: scenario == "rollout-4"))
+    func lostRowIsRegisteredAgain() async throws {
+        _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
+        let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
+        let oldId = try rolloutIdStore.load()
+
+        registrar.fidReceived("fidRollout")
+        registrar.settingsChanged()
+        await waitUntil { client.outcomes.count == 1 }
+        await settle()
+
+        let response = try #require(client.responses.first)
+        #expect(client.requests.first?.id == oldId)
+        #expect(response.id != nil)
+        #expect(try rolloutIdStore.load() == response.id)
+        #expect(registrar.usesFcmTopics)
+    }
+
+    /// The last subscription is removed: the app deletes its registration and forgets the id
+    @Test(.enabled(if: scenario == "rollout-5"))
+    func removingTheLastSubscriptionDeletesTheRegistration() async throws {
+        let subscription = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
+        let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
+        let id = try #require(try rolloutIdStore.load())
+        registrar.fidReceived("fidRollout")
+        await settle()
+
+        store.delete(subscription: subscription)
+        registrar.stateChanged()
+        await waitUntil { !client.deleted.isEmpty && (try? rolloutIdStore.load()) == nil }
+
+        #expect(client.deleted == [id])
+        rolloutIdStore.save(nil)
         UserDefaults(suiteName: "Integration.rollout")?.removePersistentDomain(forName: "Integration.rollout")
+    }
+
+    /// On device delivery, a new subscription is registered with the server and not subscribed in FCM
+    @Test(.enabled(if: scenario == "added"))
+    func subscriptionAddedOnDeviceIsRegistered() async throws {
+        _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-added-1")
+        let registrar = try registrar(suite: "Integration.added.\(UUID().uuidString)")
+        registrar.fidReceived("fidAdded")
+        await waitUntil { !registrar.usesFcmTopics }
+
+        _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-added-2")
+        registrar.stateChanged()
+        await waitUntil { client.requests.last?.topics.count == 2 && client.outcomes.count == client.requests.count }
+        await settle()
+
+        #expect(client.requests.last?.delivery == .device)
+        #expect(!fcm.subscribed.contains("it-added-2"))
+    }
+
+    /// Over the server's 100 topics per device (400, code 40070): permanent, so the app stays on FCM topics
+    @Test(.enabled(if: scenario == "many"))
+    func tooManyTopicsStaysOnTopics() async throws {
+        for i in 0...100 {
+            _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-many-\(i)")
+        }
+        let registrar = try registrar(suite: "Integration.many.\(UUID().uuidString)")
+
+        registrar.fidReceived("fidMany")
+        await waitUntil { client.outcomes.count == 1 }
+        await settle()
+
+        guard case .failed(let error) = try #require(client.outcomes.first) else {
+            Issue.record("expected a failure, got \(String(describing: client.outcomes.first))")
+            return
+        }
+        #expect(error.status == 400)
+        #expect(error.code == 40070)
+        #expect(DeviceRegistrar.isPermanent(error))
+        #expect(registrar.usesFcmTopics)
+        #expect(fcm.subscribed.contains("it-many-100"))
+    }
+
+    /// A topic the (anonymous) user can't read is rejected, and the rest of the registration still succeeds
+    @Test(.enabled(if: scenario == "rejected"))
+    func unreadableTopicIsRejected() async throws {
+        _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-private")
+        let registrar = try registrar(suite: "Integration.rejected.\(UUID().uuidString)")
+
+        registrar.fidReceived("fidRejected")
+        await waitUntil { client.outcomes.count == 1 }
+        await settle()
+
+        let response = try #require(client.responses.first)
+        #expect(response.rejected.map(\.code) == [40301])
+        #expect(response.id != nil)
+        #expect(registrar.usesFcmTopics)
+    }
+
+    /// A truncated push carries truncated=1, and the NSE's fetch by id returns the full message from the server
+    @Test(.enabled(if: scenario == "truncated"))
+    func truncatedPushFetchesTheFullMessage() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["NTFY_INTEGRATION_PUSH"]).replacingOccurrences(of: ".json", with: "-truncated.json")
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any])
+        let userInfo = try #require((json["apns"] as? [String: Any])?["payload"] as? [AnyHashable: Any])
+        let cut = try #require(Message.from(userInfo: userInfo))
+        #expect(Message.isTruncated(userInfo: userInfo))
+        #expect((cut.message ?? "").count < String(repeating: "long body ", count: 400).count)
+
+        let topic = "it-truncated-\(UUID().uuidString.prefix(8))"
+        let body = String(repeating: "long body ", count: 400) + "end" // The server trims trailing whitespace
+        let id = try await publish(topic: topic, message: body)
+        let full: Message? = try await withCheckedThrowingContinuation { continuation in
+            ApiService.shared.poll(baseUrl: Config.appBaseUrl, topic: topic, messageId: id, user: nil) { message, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: message)
+                }
+            }
+        }
+        #expect(full?.id == id)
+        #expect(full?.message == body)
     }
 
     /// Released server without /v1/devices (v2.38.4 answers 400, code 40010): the app stays on topics, does
@@ -245,6 +382,7 @@ struct DeviceDeliveryIntegrationTests {
 private final class RecordingClient: DeviceRegistrationClient {
     var requests: [DeviceRegistrationRequest] = []
     var outcomes: [DeviceRegistrationOutcome] = []
+    var deleted: [String] = []
     var responses: [DeviceRegistrationResponse] {
         outcomes.compactMap { if case .registered(let r) = $0 { return r } else { return nil } }
     }
@@ -261,7 +399,10 @@ private final class RecordingClient: DeviceRegistrationClient {
 
     func deleteDevice(id: String, user: BasicUser?, completionHandler: @escaping (DeviceRegistrationOutcome) -> Void) {
         ApiService.shared.deleteDevice(id: id, user: user) { outcome in
-            DispatchQueue.main.async { completionHandler(outcome) }
+            DispatchQueue.main.async {
+                self.deleted.append(id)
+                completionHandler(outcome)
+            }
         }
     }
 }

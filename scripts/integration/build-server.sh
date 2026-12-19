@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds an ntfy server from source at a git ref.
 # Usage: build-server.sh <ref> <output binary> [payload json]
-# With a payload path, it also writes the iOS device push that ref builds, for DeviceDeliveryIntegrationTests.
+# With a payload path, it also writes the iOS device push that ref builds, and a truncated one next to it
+# (<payload>-truncated.json), for DeviceDeliveryIntegrationTests.
 set -euo pipefail
 
 abs() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
