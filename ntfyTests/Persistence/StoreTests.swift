@@ -98,27 +98,41 @@ struct StoreTests {
         #expect(subscription.lastNotificationId == "b")
     }
 
-    /// Once a poll's cursor is past the deleted message, no later poll can return it, so the id is dropped.
-    /// (Re-polling "a" below only proves the id is gone; a real server wouldn't return it again.)
-    @Test func deletedIdIsForgottenOnceThePollPassesIt() throws {
-        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
-        store.save(notificationFromMessage: message("a", time: 1), withSubscription: subscription)
-        try deleteNotification("a", in: subscription)
-
-        #expect(store.save(polledMessages: [message("b", time: 2)], withSubscription: subscription).map(\.id) == ["b"])
-        #expect(store.save(polledMessages: [message("a", time: 1)], withSubscription: subscription).map(\.id) == ["a"])
-    }
-
-    @Test func deletedIdReturnedByAPollIsForgotten() throws {
+    /// since=<id> also returns the messages of the cursor's second, so a poll that returned the deleted message
+    /// proves nothing: the next one (since=b) returns it again.
+    @Test func deletedIdSurvivesTheServersSameSecondReplay() throws {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
         store.save(notificationFromMessage: message("a", time: 5), withSubscription: subscription)
         try deleteNotification("a", in: subscription)
 
+        #expect(store.save(polledMessages: [message("a", time: 5), message("b", time: 5)], withSubscription: subscription).map(\.id) == ["b"])
         #expect(store.save(polledMessages: [message("a", time: 5)], withSubscription: subscription).isEmpty)
-        #expect(store.save(polledMessages: [message("a", time: 5)], withSubscription: subscription).map(\.id) == ["a"])
+        #expect(subscription.notificationCount() == 1)
     }
 
-    /// A poll that doesn't reach the deleted message (empty, or a lagging replica) must keep its id.
+    /// A message written to the server late comes after the cursor although it is older than it
+    @Test func deletedIdOlderThanTheCursorSurvivesALateWrite() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("b", time: 10), withSubscription: subscription)
+        try deleteNotification("b", in: subscription)
+
+        #expect(store.save(polledMessages: [message("l", time: 12)], withSubscription: subscription).map(\.id) == ["l"])
+        #expect(store.save(polledMessages: [message("b", time: 10)], withSubscription: subscription).isEmpty)
+    }
+
+    @Test func deletedIdsExpireAfterTheRetentionOnAnyPoll() throws {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        store.save(notificationFromMessage: message("a"), withSubscription: subscription)
+        try deleteNotification("a", in: subscription)
+        let remembered = try store.context.fetch(DeletedNotification.fetchRequest())
+        remembered.forEach { $0.deletedAt = Date().addingTimeInterval(-Store.deletedIdRetention - 60) }
+
+        store.save(polledMessages: [], withSubscription: subscription)
+        #expect(try store.context.fetch(DeletedNotification.fetchRequest()).isEmpty)
+        #expect(store.save(polledMessages: [message("a")], withSubscription: subscription).map(\.id) == ["a"])
+    }
+
+    /// A poll that doesn't reach the deleted message (empty, or a lagging replica) keeps its id too.
     @Test func deletedIdOutlivesAPollThatDoesNotReachIt() throws {
         let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
         store.save(notificationFromMessage: message("a", time: 5), withSubscription: subscription)

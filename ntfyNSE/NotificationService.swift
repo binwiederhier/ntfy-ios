@@ -35,7 +35,11 @@ class NotificationService: UNNotificationServiceExtension {
                 handlePollRequest(request, bestAttemptContent, message, contentHandler)
             case "message":
                 let baseUrl = userInfo["base_url"]  as? String ?? Config.appBaseUrl // messages only come for the main server
-                handleMessage(request, bestAttemptContent, baseUrl, message, contentHandler)
+                if Message.isTruncated(userInfo: userInfo) {
+                    handleTruncatedMessage(request, bestAttemptContent, baseUrl, message, contentHandler)
+                } else {
+                    handleMessage(request, bestAttemptContent, baseUrl, message, contentHandler)
+                }
             default:
                 Log.w(tag, "Irrelevant message received", message)
                 contentHandler(request.content)
@@ -68,6 +72,17 @@ class NotificationService: UNNotificationServiceExtension {
         }
     }
     
+    /// Fetches the full message; if that fails, the cut one is still better than none
+    private func handleTruncatedMessage(_ request: UNNotificationRequest, _ content: UNMutableNotificationContent, _ baseUrl: String, _ message: Message, _ contentHandler: @escaping (UNNotificationContent) -> Void) {
+        let user = store?.getBasicUser(baseUrl: baseUrl)
+        ApiService.shared.poll(baseUrl: baseUrl, topic: message.topic, messageId: message.id, user: user) { fullMessage, error in
+            if fullMessage == nil {
+                Log.w(self.tag, "Cannot fetch truncated message \(message.id), showing it cut", error)
+            }
+            self.handleMessage(request, content, baseUrl, fullMessage ?? message, contentHandler)
+        }
+    }
+
     private func handlePollRequest(_ request: UNNotificationRequest, _ content: UNMutableNotificationContent, _ pollRequest: Message, _ contentHandler: @escaping (UNNotificationContent) -> Void) {
         let pollId = pollRequest.pollId ?? pollRequest.id
         let preferredBaseUrl = bestAttemptContent?.userInfo["base_url"] as? String

@@ -32,7 +32,7 @@ struct AppMain: App {
                     // Device delivery only: catch up on pushes ntfy or APNs dropped, since device sends are not retried.
                     // Topic delivery keeps only the poll it always had, at launch (SubscriptionListView.onAppear).
                     if !DeviceRegistrar.shared.usesFcmTopics {
-                        delegate.pollAll { _ in }
+                        delegate.pollAll(notify: false) { _ in }
                     }
                     DeviceRegistrar.shared.appBecameActive()
                 }

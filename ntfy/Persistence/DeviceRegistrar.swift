@@ -91,7 +91,7 @@ final class KeychainDeviceIdStore: DeviceIdStore {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else {
             if status != errSecItemNotFound {
-                Log.w(tag, "Cannot read device id from Keychain, status \(status)")
+                Log.e(tag, "Cannot read device id from Keychain, status \(status)")
             }
             return nil
         }
@@ -108,7 +108,7 @@ final class KeychainDeviceIdStore: DeviceIdStore {
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(query as CFDictionary, nil)
         if status != errSecSuccess {
-            Log.w(tag, "Cannot write device id to Keychain, status \(status)")
+            Log.e(tag, "Cannot write device id to Keychain, status \(status)")
         }
     }
 
@@ -133,6 +133,17 @@ extension ApiService: DeviceRegistrationClient {}
 protocol FcmTopicClient {
     func subscribe(toTopic topic: String, completion: @escaping (Error?) -> Void)
     func unsubscribe(fromTopic topic: String, completion: @escaping (Error?) -> Void)
+}
+
+/// Delayed work on the main queue (debounce, retry, refresh, timeouts): the main queue in the app, run by hand in tests.
+protocol RegistrarScheduler {
+    func schedule(after delay: TimeInterval, _ item: DispatchWorkItem)
+}
+
+struct MainQueueScheduler: RegistrarScheduler {
+    func schedule(after delay: TimeInterval, _ item: DispatchWorkItem) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
 }
 
 struct FirebaseTopicClient: FcmTopicClient {
@@ -161,6 +172,12 @@ final class DeviceStateStore {
         let data = defaults.data(forKey: DeviceStateStore.stateKey)
         var state = data.flatMap { try? JSONDecoder().decode(DeviceState.self, from: $0) } ?? DeviceState()
         state.id = idStore.load()
+        if state.id == nil && state.delivery == .device {
+            // No server row to send to: restored from a backup (the id is this device only), or deleted with the
+            // last subscription. Back on FCM topics until a registration switches again.
+            state.delivery = .topic
+            state.needsFcmUnsubscribe = false
+        }
         return state
     }
 
@@ -193,6 +210,10 @@ final class DeviceRegistrar {
     /// longer valid (401), too many new devices (42912), registry full (50702)
     static let fallbackToTopicStatuses: Set<Int> = [401, 404]
     static let fallbackToTopicCodes: Set<Int> = [42912, 50702]
+    /// 4xx worth retrying as is; any other 4xx (e.g. 40070, too many topics) fails the same way every time
+    static let retryableClientStatuses: Set<Int> = [408, 409, 429]
+    /// Firebase holds back the completion of a topic call that fails with a URL error until the network changes
+    static let fcmTopicTimeout: TimeInterval = 60
 
     private static let platform = "ios"
     private static let debounceDelay: TimeInterval = 2
@@ -206,6 +227,8 @@ final class DeviceRegistrar {
     private let stateStore: DeviceStateStore
     private let client: DeviceRegistrationClient
     private let fcm: FcmTopicClient
+    private let scheduler: RegistrarScheduler
+    private let isAppActive: () -> Bool
 
     /// Set by AppDelegate: polls all subscriptions since their lastNotificationId and shows what's new
     var pollAllHandler: (() -> Void)?
@@ -225,13 +248,17 @@ final class DeviceRegistrar {
         defaults: UserDefaults = .standard,
         idStore: DeviceIdStore = KeychainDeviceIdStore(),
         client: DeviceRegistrationClient = ApiService.shared,
-        fcm: FcmTopicClient = FirebaseTopicClient()
+        fcm: FcmTopicClient = FirebaseTopicClient(),
+        scheduler: RegistrarScheduler = MainQueueScheduler(),
+        isAppActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active }
     ) {
         self.store = store
         self.defaults = defaults
         self.stateStore = DeviceStateStore(defaults: defaults, idStore: idStore)
         self.client = client
         self.fcm = fcm
+        self.scheduler = scheduler
+        self.isAppActive = isAppActive
     }
 
     // MARK: Triggers
@@ -265,7 +292,7 @@ final class DeviceRegistrar {
                 self?.run(force: false)
             }
             self.debounceItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + DeviceRegistrar.debounceDelay, execute: item)
+            self.scheduler.schedule(after: DeviceRegistrar.debounceDelay, item)
         }
     }
 
@@ -321,7 +348,8 @@ final class DeviceRegistrar {
                     if case .registered(let response) = outcome, !response.rejected.isEmpty {
                         // Only logged for now: a rejected topic gets no device pushes, but the poll on open still fetches
                         // its messages. A warning in the subscription list ("no permission for push") is a follow-up.
-                        Log.w(self.tag, "Server rejected \(response.rejected.count) topic(s) for push", response.rejected.map { "\($0.topic) (\($0.code))" })
+                        // Topic names are read secrets on ntfy.sh, so only the codes are logged.
+                        Log.w(self.tag, "Server rejected \(response.rejected.count) topic(s) for push, codes \(response.rejected.map(\.code))")
                     }
                     let (newState, actions) = DeviceRegistrar.decide(
                         outcome,
@@ -353,9 +381,9 @@ final class DeviceRegistrar {
             unsubscribeFcmTopics()
         }
         if actions.pollAllLater {
-            DispatchQueue.main.asyncAfter(deadline: .now() + DeviceRegistrar.pollAllDelay) { [weak self] in
+            scheduler.schedule(after: DeviceRegistrar.pollAllDelay, DispatchWorkItem { [weak self] in
                 self?.pollAllHandler?()
-            }
+            })
         }
         if actions.retry {
             scheduleRetry(retryAfter: actions.retryAfter)
@@ -406,12 +434,12 @@ final class DeviceRegistrar {
             self?.run(force: true)
         }
         retryItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        scheduler.schedule(after: delay, item)
     }
 
     /// Periodic refresh while the app is open, so server-side flips reach open apps too.
     private func scheduleRefresh() {
-        guard UIApplication.shared.applicationState == .active else {
+        guard isAppActive() else {
             return
         }
         refreshItem?.cancel()
@@ -419,7 +447,7 @@ final class DeviceRegistrar {
             self?.run(force: true)
         }
         refreshItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + DeviceRegistrar.refreshDelay(random: Double.random(in: 0..<1)), execute: item)
+        scheduler.schedule(after: DeviceRegistrar.refreshDelay(random: Double.random(in: 0..<1)), item)
     }
 
     // MARK: FCM topics
@@ -453,12 +481,38 @@ final class DeviceRegistrar {
         }
     }
 
-    private func forEachFcmTopic(subscribe: Bool, completion: @escaping (Bool) -> Void) {
+    /// Runs the call for every FCM topic, then again for topics subscribed meanwhile (the list is read per round), so a
+    /// subscription added during a switch isn't left on the wrong path.
+    private func forEachFcmTopic(subscribe: Bool, handled: Set<String> = [], completion: @escaping (Bool) -> Void) {
+        let topics = Set(fcmTopics()).subtracting(handled)
+        guard !topics.isEmpty else {
+            completion(true)
+            return
+        }
+        fcmTopicRound(subscribe: subscribe, topics: topics.sorted()) { succeeded in
+            guard succeeded else {
+                completion(false)
+                return
+            }
+            self.forEachFcmTopic(subscribe: subscribe, handled: handled.union(topics), completion: completion)
+        }
+    }
+
+    /// One call per topic; the completion runs once on the main queue, with false if any call failed or didn't
+    /// finish within fcmTopicTimeout.
+    private func fcmTopicRound(subscribe: Bool, topics: [String], completion: @escaping (Bool) -> Void) {
         let group = DispatchGroup()
         let resultQueue = DispatchQueue(label: "io.heckel.ntfy.fcm-topic-result")
         var anyFailed = false
+        var finished = false // Main queue only
         let verb = subscribe ? "subscribe" : "unsubscribe"
-        fcmTopics().forEach { topic in
+        let timeout = DispatchWorkItem { [weak self] in
+            guard !finished else { return }
+            finished = true
+            Log.w(self?.tag ?? "", "Firebase \(verb) did not finish within \(Int(DeviceRegistrar.fcmTopicTimeout))s")
+            completion(false)
+        }
+        topics.forEach { topic in
             group.enter()
             let done: (Error?) -> Void = { error in
                 if let error {
@@ -466,8 +520,6 @@ final class DeviceRegistrar {
                     resultQueue.sync {
                         anyFailed = true
                     }
-                } else {
-                    Log.d(self.tag, "Firebase \(verb) succeeded for \(topic)")
                 }
                 group.leave()
             }
@@ -477,7 +529,11 @@ final class DeviceRegistrar {
                 fcm.unsubscribe(fromTopic: topic, completion: done)
             }
         }
+        scheduler.schedule(after: DeviceRegistrar.fcmTopicTimeout, timeout)
         group.notify(queue: .main) {
+            guard !finished else { return }
+            finished = true
+            timeout.cancel()
             completion(!resultQueue.sync { anyFailed })
         }
     }
@@ -544,7 +600,7 @@ extension DeviceRegistrar {
         var actions = SwitchActions()
         switch outcome {
         case .registered(let response):
-            if let id = response.id, !id.isEmpty {
+            if let id = response.id, isUsableId(id) {
                 next.id = id
             }
             next.lastRegisteredAt = now
@@ -578,18 +634,34 @@ extension DeviceRegistrar {
                 next.fingerprint = fingerprint
             }
         case .failed(let error):
-            let fallsBack = error.status.map { fallbackToTopicStatuses.contains($0) } == true
+            let permanent = isPermanent(error)
+            let fallsBack = permanent
+                || error.status.map { fallbackToTopicStatuses.contains($0) } == true
                 || error.code.map { fallbackToTopicCodes.contains($0) } == true
             if state.delivery == .device && fallsBack {
                 actions.subscribeFcmTopics = true
-            } else {
+            } else if !permanent {
                 actions.retry = true
                 actions.retryAfter = error.retryAfter
             }
+            // A permanent failure on topic isn't retried: the next open or change registers again
         case .deleted:
             actions.retry = true
         }
         return (next, actions)
+    }
+
+    /// A 4xx the same request gets again, so retrying it as is can't help
+    static func isPermanent(_ error: DeviceRegistrationError) -> Bool {
+        guard let status = error.status else {
+            return false
+        }
+        return (400..<500).contains(status) && !retryableClientStatuses.contains(status)
+    }
+
+    /// The id goes into the DELETE path; the server's ids are d_ and 24 alphanumerics
+    static func isUsableId(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
     }
 
     /// After subscribing all FCM topics on the way back to topic. Only if every subscribe worked is the app on topic

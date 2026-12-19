@@ -8,8 +8,13 @@ import CoreData
 
 class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
     private let tag = "AppDelegate"
-    // Main queue only
-    private var pollAllWaiters: [(Bool) -> Void] = []
+    private lazy var pollAllCoordinator = PollAllCoordinator { [weak self] notify, completion in
+        guard let self else {
+            completion(false)
+            return
+        }
+        self.pollAllSubscriptions(notify: notify, completionHandler: completion)
+    }
 
     // Implements navigation from notifications, see https://stackoverflow.com/a/70731861/1440785
     @Published var selectedBaseUrl: String? = nil
@@ -25,7 +30,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
         UNUserNotificationCenter.current().delegate = self
         Messaging.messaging().delegate = self
         DeviceRegistrar.shared.pollAllHandler = { [weak self] in
-            self?.pollAll { _ in }
+            self?.pollAll(notify: UIApplication.shared.applicationState != .active) { _ in }
         }
         requestNotificationAuthorization()
         
@@ -109,25 +114,15 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
             completionHandler(.noData)
             return
         }
-        pollAll { didReceiveNewData in
+        pollAll(notify: true) { didReceiveNewData in
             completionHandler(didReceiveNewData ? .newData : .noData)
         }
     }
 
-    /// Polls all subscriptions since their lastNotificationId. New messages are shown as notifications unless
-    /// the app is active (the user sees them in the list). Calls during a running poll share its result.
-    func pollAll(completionHandler: @escaping (Bool) -> Void) {
+    /// Polls all subscriptions since their lastNotificationId; with `notify`, new messages are shown as notifications.
+    func pollAll(notify: Bool, completionHandler: @escaping (Bool) -> Void) {
         DispatchQueue.main.async {
-            self.pollAllWaiters.append(completionHandler)
-            guard self.pollAllWaiters.count == 1 else {
-                return
-            }
-            let notify = UIApplication.shared.applicationState != .active
-            self.pollAllSubscriptions(notify: notify) { didReceiveNewData in
-                let waiters = self.pollAllWaiters
-                self.pollAllWaiters = []
-                waiters.forEach { $0(didReceiveNewData) }
-            }
+            self.pollAllCoordinator.pollAll(notify: notify, completion: completionHandler)
         }
     }
 
@@ -279,5 +274,39 @@ extension AppDelegate: MessagingDelegate {
         }
         Log.d(tag, "Firebase installation ID received: \(fid.prefix(8))...")
         DeviceRegistrar.shared.fidReceived(fid)
+    }
+}
+
+/// Runs one poll of all subscriptions at a time. Calls during a running poll get one more poll after it, since what
+/// they were woken for may have been published after the running poll fetched. All calls run on the main queue.
+final class PollAllCoordinator {
+    typealias Poll = (_ notify: Bool, _ completion: @escaping (Bool) -> Void) -> Void
+
+    private let poll: Poll
+    private var running = false
+    private var waiting: [(notify: Bool, completion: (Bool) -> Void)] = []
+
+    init(poll: @escaping Poll) {
+        self.poll = poll
+    }
+
+    func pollAll(notify: Bool, completion: @escaping (Bool) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        waiting.append((notify, completion))
+        startIfIdle()
+    }
+
+    private func startIfIdle() {
+        guard !running, !waiting.isEmpty else {
+            return
+        }
+        let batch = waiting
+        waiting = []
+        running = true
+        poll(batch.contains { $0.notify }) { didReceiveNewData in
+            self.running = false
+            batch.forEach { $0.completion(didReceiveNewData) }
+            self.startIfIdle()
+        }
     }
 }

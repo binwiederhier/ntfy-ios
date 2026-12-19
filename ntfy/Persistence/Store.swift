@@ -230,8 +230,6 @@ class Store: ObservableObject {
     /// messages that were not stored yet (e.g. by a push) and not deleted, so callers notify for those alone.
     @discardableResult
     func save(polledMessages messages: [Message], withSubscription subscription: Subscription) -> [Message] {
-        guard !messages.isEmpty else { return [] }
-
         var saved: [Message] = []
         context.performAndWait {
             do {
@@ -516,11 +514,12 @@ class Store: ObservableObject {
         let skippedIDs = Set(existingNotifications.compactMap(\.id)).union(try deletedIds(among: ids))
         let newMessages = messages.filter { !skippedIDs.contains($0.id) }
 
+        if source == .poll {
+            movePollCursor(of: subscription, to: messages)
+            try forgetExpiredDeletedIds()
+        }
         guard !newMessages.isEmpty else {
-            if source == .poll {
-                try movePollCursor(of: subscription, to: messages)
-                try context.save()
-            }
+            try context.save()
             return []
         }
 
@@ -558,37 +557,30 @@ class Store: ObservableObject {
             subscription.addToNotifications(notification)
             Log.d(Store.tag, "Storing notification with ID \(notification.id ?? "<unknown>")")
         }
-        if source == .poll {
-            try movePollCursor(of: subscription, to: messages)
-        }
         try context.save()
         return newMessages
     }
 
-    /// Moves `lastNotificationId` to the poll's last message. Deleted ids the cursor has now passed (returned by
-    /// this poll, or older than its last message) can't come back from a later poll, so they're forgotten.
-    private func movePollCursor(of subscription: Subscription, to messages: [Message]) throws {
+    private func movePollCursor(of subscription: Subscription, to messages: [Message]) {
         guard let last = messages.last else { return }
         subscription.lastNotificationId = last.id
-        let passed = DeletedNotification.fetchRequest()
-        passed.predicate = NSPredicate(
-            format: "subscription == %@ AND (id IN %@ OR time < %lld)",
-            subscription, messages.map(\.id), last.time
-        )
-        let expired = DeletedNotification.fetchRequest()
-        expired.predicate = NSPredicate(format: "deletedAt < %@", Date().addingTimeInterval(-Store.deletedIdRetention) as NSDate)
-        try (context.fetch(passed) + context.fetch(expired)).forEach(context.delete)
     }
 
-    /// Pushes never move the poll cursor, so a deleted message can still come back from the next poll.
-    /// Its id is kept until a poll moves the cursor past it, or for deletedIdRetention if no poll ever does.
+    /// Pushes never move the poll cursor, so a deleted message can still come back from a poll. No poll proves it
+    /// can't come back: since=<id> also returns the cursor's own second and late-written messages. So the id is kept
+    /// for deletedIdRetention.
     private func rememberDeleted(_ notification: Notification) {
         guard let id = notification.id, let subscription = notification.subscription else { return }
         let deleted = DeletedNotification(context: context)
         deleted.id = id
-        deleted.time = notification.time
         deleted.deletedAt = Date()
         deleted.subscription = subscription
+    }
+
+    private func forgetExpiredDeletedIds() throws {
+        let expired = DeletedNotification.fetchRequest()
+        expired.predicate = NSPredicate(format: "deletedAt < %@", Date().addingTimeInterval(-Store.deletedIdRetention) as NSDate)
+        try context.fetch(expired).forEach(context.delete)
     }
 
     private func deletedIds(among ids: [String]) throws -> Set<String> {
