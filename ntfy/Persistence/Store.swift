@@ -23,8 +23,7 @@ class Store: ObservableObject {
     static let tag = "Store"
     static let appGroup = "group.io.heckel.ntfy" // Must match app group of ntfy = ntfyNSE targets
     static let modelName = "ntfy" // Must match .xdatamodeld folder
-    /// A deleted id is kept until the poll cursor is this far past the message: covers since=<id> returning the
-    /// cursor's second, and messages a cluster node wrote late after losing its database
+    /// How far the poll cursor must be past a deleted message before a poll can't return it (docs/dev/delivery.md)
     static let deletedIdWindow: Int64 = 3600
     static let prefKeyDefaultBaseUrl = "defaultBaseUrl"
     static let prefKeyAttachmentAutoDownloadMaxSize = "attachmentAutoDownloadMaxSize"
@@ -572,8 +571,7 @@ class Store: ObservableObject {
         subscription.lastNotificationId = last.id
     }
 
-    /// Pushes never move the poll cursor, so a deleted message newer than it would come back from the next poll.
-    /// Older than the window behind the cursor, it can't: nothing is stored. Unknown cursor: remembered to be safe.
+    /// Only polls move the cursor, so the next poll would store a deleted message again (docs/dev/delivery.md)
     private func rememberDeleted(_ notification: Notification, cursorTime: Int64?) {
         guard let id = notification.id, let subscription = notification.subscription else { return }
         if let cursorTime, notification.time < cursorTime - Store.deletedIdWindow {
