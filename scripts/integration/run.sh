@@ -137,6 +137,7 @@ scenario_rejected() {
   D=$WORK/rejected
   start_server "$NTFY_SERVER" topic "$D" deny-all || return
   check "app: an unreadable topic is rejected, the rest registers" run_test rejected unreadableTopicIsRejected
+  check "server: the device is registered" is "select count(*) from device where fid='fidRejected'" 1
   check "server: row without the topic" is "select count(*) from device_topic t join device d on d.id=t.device_id where d.fid='fidRejected'" 0
   stop_server
 }
