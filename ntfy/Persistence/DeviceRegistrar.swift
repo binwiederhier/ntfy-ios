@@ -69,7 +69,8 @@ struct SwitchActions: Equatable {
 
 /// Where the device id is kept. The Keychain in the app, in memory in tests.
 protocol DeviceIdStore: AnyObject {
-    func load() -> String?
+    /// nil if there is none; throws if it can't be read now (e.g. the Keychain before the first unlock)
+    func load() throws -> String?
     func save(_ id: String?)
 }
 
@@ -83,17 +84,22 @@ final class KeychainDeviceIdStore: DeviceIdStore {
         self.service = service
     }
 
-    func load() -> String? {
+    struct UnreadableError: Error {
+        let status: OSStatus
+    }
+
+    func load() throws -> String? {
         var query = baseQuery()
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            if status != errSecItemNotFound {
-                Log.e(tag, "Cannot read device id from Keychain, status \(status)")
-            }
+        if status == errSecItemNotFound {
             return nil
+        }
+        guard status == errSecSuccess, let data = result as? Data else {
+            Log.e(tag, "Cannot read device id from Keychain, status \(status)")
+            throw UnreadableError(status: status)
         }
         return String(data: data, encoding: .utf8)
     }
@@ -171,7 +177,11 @@ final class DeviceStateStore {
     func load() -> DeviceState {
         let data = defaults.data(forKey: DeviceStateStore.stateKey)
         var state = data.flatMap { try? JSONDecoder().decode(DeviceState.self, from: $0) } ?? DeviceState()
-        state.id = idStore.load()
+        do {
+            state.id = try idStore.load()
+        } catch {
+            return state // Unreadable: keep the delivery; registering without the id finds the row by FID
+        }
         if state.id == nil && state.delivery == .device {
             // No server row to send to: restored from a backup (the id is this device only), or deleted with the
             // last subscription. Back on FCM topics until a registration switches again.
@@ -182,7 +192,7 @@ final class DeviceStateStore {
     }
 
     func save(_ state: DeviceState) {
-        if idStore.load() != state.id {
+        if (try? idStore.load()) != state.id {
             idStore.save(state.id)
         }
         guard let data = try? JSONEncoder().encode(state) else {
@@ -206,9 +216,8 @@ final class DeviceRegistrar {
     static let retryBaseDelay: TimeInterval = 30
     static let retryMaxDelay: TimeInterval = 3600
 
-    /// Registration failures that send a device on device delivery back to FCM topics: row gone (404), credentials no
-    /// longer valid (401), too many new devices (42912), registry full (50702)
-    static let fallbackToTopicStatuses: Set<Int> = [401, 404]
+    /// Registration failures that send a device on device delivery back to FCM topics, besides any permanent 4xx (see
+    /// isPermanent: e.g. 401, credentials no longer valid): too many new devices (42912), registry full (50702)
     static let fallbackToTopicCodes: Set<Int> = [42912, 50702]
     /// 4xx worth retrying as is; any other 4xx (e.g. 40070, too many topics) fails the same way every time
     static let retryableClientStatuses: Set<Int> = [408, 409, 429]
@@ -635,9 +644,7 @@ extension DeviceRegistrar {
             }
         case .failed(let error):
             let permanent = isPermanent(error)
-            let fallsBack = permanent
-                || error.status.map { fallbackToTopicStatuses.contains($0) } == true
-                || error.code.map { fallbackToTopicCodes.contains($0) } == true
+            let fallsBack = permanent || error.code.map { fallbackToTopicCodes.contains($0) } == true
             if state.delivery == .device && fallsBack {
                 actions.subscribeFcmTopics = true
             } else if !permanent {

@@ -58,9 +58,10 @@ class NotificationService: UNNotificationServiceExtension {
         }
     }
     
-    private func handleMessage(_ request: UNNotificationRequest, _ content: UNMutableNotificationContent, _ baseUrl: String, _ message: Message, _ contentHandler: @escaping (UNNotificationContent) -> Void) {
+    /// `save` is false for a cut message: it is shown but not stored, so the next poll stores the full one
+    private func handleMessage(_ request: UNNotificationRequest, _ content: UNMutableNotificationContent, _ baseUrl: String, _ message: Message, save: Bool = true, _ contentHandler: @escaping (UNNotificationContent) -> Void) {
         // Save notification first so attachment downloads can update persistent state.
-        guard store?.save(notificationFromMessage: message, baseUrl: baseUrl, topic: message.topic) == true else {
+        guard !save || store?.save(notificationFromMessage: message, baseUrl: baseUrl, topic: message.topic) == true else {
             Log.w(tag, "Subscription \(topicUrl(baseUrl: baseUrl, topic: message.topic)) unknown")
             contentHandler(request.content)
             return
@@ -72,14 +73,16 @@ class NotificationService: UNNotificationServiceExtension {
         }
     }
     
-    /// Fetches the full message; if that fails, the cut one is still better than none
+    /// Fetches the full message; if that fails, the cut one is shown, and the next poll stores the full one
     private func handleTruncatedMessage(_ request: UNNotificationRequest, _ content: UNMutableNotificationContent, _ baseUrl: String, _ message: Message, _ contentHandler: @escaping (UNNotificationContent) -> Void) {
         let user = store?.getBasicUser(baseUrl: baseUrl)
         ApiService.shared.poll(baseUrl: baseUrl, topic: message.topic, messageId: message.id, user: user) { fullMessage, error in
-            if fullMessage == nil {
+            guard let fullMessage else {
                 Log.w(self.tag, "Cannot fetch truncated message \(message.id), showing it cut", error)
+                self.handleMessage(request, content, baseUrl, message, save: false, contentHandler)
+                return
             }
-            self.handleMessage(request, content, baseUrl, fullMessage ?? message, contentHandler)
+            self.handleMessage(request, content, baseUrl, fullMessage, contentHandler)
         }
     }
 

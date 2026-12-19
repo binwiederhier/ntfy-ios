@@ -358,6 +358,22 @@ struct DeviceRegistrarTests {
         #expect(!loaded.needsFcmUnsubscribe)
     }
 
+    /// Before the first unlock the Keychain can't be read: that's not a missing id, so device delivery stays
+    @Test func unreadableIdKeepsDeviceDelivery() throws {
+        let (defaults, suite) = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let idStore = MemoryDeviceIdStore()
+        let stateStore = DeviceStateStore(defaults: defaults, idStore: idStore)
+        stateStore.save(onDevice())
+        idStore.unreadable = true
+
+        let loaded = stateStore.load()
+        #expect(loaded.delivery == .device)
+        stateStore.save(loaded)
+        idStore.unreadable = false
+        #expect(idStore.id == "d_x", "Saving an unreadable state must not delete the id")
+    }
+
     @Test func usesFcmTopicsFollowsDelivery() {
         var state = DeviceState()
         #expect(state.usesFcmTopics)
@@ -381,16 +397,16 @@ struct DeviceRegistrarTests {
         #expect(DeviceStateStore(defaults: defaults, idStore: idStore).load() == state)
     }
 
-    @Test func keychainIdStoreRoundTrip() {
+    @Test func keychainIdStoreRoundTrip() throws {
         let store = KeychainDeviceIdStore(service: "io.heckel.ntfy.test.\(UUID().uuidString)")
         defer { store.save(nil) }
-        #expect(store.load() == nil)
+        #expect(try store.load() == nil)
         store.save("d_one")
-        #expect(store.load() == "d_one")
+        #expect(try store.load() == "d_one")
         store.save("d_two")
-        #expect(store.load() == "d_two")
+        #expect(try store.load() == "d_two")
         store.save(nil)
-        #expect(store.load() == nil)
+        #expect(try store.load() == nil)
     }
 
     // MARK: Timing
@@ -426,9 +442,13 @@ struct DeviceRegistrarTests {
 
 private final class MemoryDeviceIdStore: DeviceIdStore {
     var id: String?
+    var unreadable = false
 
-    func load() -> String? {
-        id
+    func load() throws -> String? {
+        if unreadable {
+            throw KeychainDeviceIdStore.UnreadableError(status: errSecInteractionNotAllowed)
+        }
+        return id
     }
 
     func save(_ id: String?) {
