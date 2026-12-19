@@ -97,7 +97,7 @@ struct ApiServiceTests {
         StubProtocol.reply = .init(body: line("p1"))
 
         await withCheckedContinuation { continuation in
-            api.publish(subscription: subscription(), user: nil, message: "body", title: "T", priority: 5, tags: ["a", "b"]) {
+            api.publish(subscription: subscription(), user: nil, message: "body", title: "T", priority: 5, tags: ["a", "b"]) { _ in
                 continuation.resume()
             }
         }
@@ -136,6 +136,17 @@ struct ApiServiceTests {
         #expect(outcome == .deleted)
         #expect(StubProtocol.requests.first?.httpMethod == "DELETE")
         #expect(StubProtocol.requests.first?.url?.absoluteString == devicesUrl(baseUrl: Config.appBaseUrl) + "/d_x")
+    }
+
+    /// "Send test notification" refreshes on success and shows the error otherwise, so every answer must call back
+    @Test(arguments: [(200, false), (403, true), (500, true)])
+    func publishReportsTheOutcome(status: Int, failed: Bool) async {
+        StubProtocol.reply = .init(status: status, body: "")
+
+        let error: Error? = await withCheckedContinuation { continuation in
+            api.publish(subscription: subscription(), user: nil, message: "body", title: "T") { continuation.resume(returning: $0) }
+        }
+        #expect((error != nil) == failed)
     }
 
     @Test(arguments: [

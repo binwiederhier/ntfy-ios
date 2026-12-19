@@ -65,9 +65,12 @@ class ApiService {
         title: String,
         priority: Int = 3,
         tags: [String] = [],
-        completionHandler: (() -> Void)? = nil
+        completionHandler: ((Error?) -> Void)? = nil
     ) {
-        guard let url = URL(string: subscription.urlString()) else { return }
+        guard let url = URL(string: subscription.urlString()) else {
+            completionHandler?(URLError(.badURL))
+            return
+        }
         var request = newRequest(url: url, user: user)
 
         Log.d(tag, "Publishing to \(url)")
@@ -77,13 +80,19 @@ class ApiService {
         request.setValue(String(priority), forHTTPHeaderField: "Priority")
         request.setValue(tags.joined(separator: ","), forHTTPHeaderField: "Tags")
         request.httpBody = message.data(using: String.Encoding.utf8)
-        newSession(timeout: 10).dataTask(with: request) { (data, response, error) in
-            guard error == nil else {
-                Log.e(self.tag, "Error publishing message", error!)
+        newSession(timeout: 10).dataTask(with: request) { (_, response, error) in
+            if let error {
+                Log.e(self.tag, "Error publishing message", error)
+                completionHandler?(error)
+                return
+            }
+            guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+                Log.e(self.tag, "Publishing message failed", response)
+                completionHandler?(URLError(.badServerResponse))
                 return
             }
             Log.d(self.tag, "Publishing message succeeded", response)
-            completionHandler?()
+            completionHandler?(nil)
         }.resume()
     }
     
