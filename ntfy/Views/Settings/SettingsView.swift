@@ -49,8 +49,7 @@ struct SettingsView: View {
                 }
                 Section(
                     header: Text("Delivery"),
-                    footer: Text("For troubleshooting. Long-press an ID to copy it. Keep the IDs private: with them, anyone can change "
-                        + "how this device gets notifications.")
+                    footer: Text("For troubleshooting. Long-press an ID to copy it. Share it only with the server's admin.")
                 ) {
                     DeviceDeliveryInfoView()
                 }
