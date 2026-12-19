@@ -106,6 +106,8 @@ struct DeviceDeliveryIntegrationTests {
     /// in the server's database, and the next (forced) registration switches the app.
     @Test(.enabled(if: scenario == "rollout-1"))
     func rolloutStartsOnTopic() async throws {
+        KeychainDeviceIdStore(service: "io.heckel.ntfy.integration").save(nil) // A fresh phone, even after an earlier run
+        UserDefaults(suiteName: "Integration.rollout")?.removePersistentDomain(forName: "Integration.rollout")
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
         let registrar = try registrar(suite: "Integration.rollout", idStore: KeychainDeviceIdStore(service: "io.heckel.ntfy.integration"))
         registrar.fidReceived("fidRollout")

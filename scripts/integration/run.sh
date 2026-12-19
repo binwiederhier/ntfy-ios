@@ -40,8 +40,9 @@ start_server() { # <binary> <default delivery, or - for an old server> <state di
   fi
   SERVER_PID=$!
   wait_for 10 curl -sf "127.0.0.1:$PORT/v1/health" && return
-  echo "  server did not start:"
+  echo "  FAIL server did not start:"
   cat "$3/server.log"
+  FAIL=$((FAIL + 1))
   return 1
 }
 
@@ -57,8 +58,10 @@ run_test() { # <scenario> <test name>
     xcodebuild test-without-building "${XCODE_FLAGS[@]}" -destination "$DESTINATION" \
     -only-testing:"ntfyTests/DeviceDeliveryIntegrationTests/$2()" > "$WORK/test-$1.log" 2>&1
   local rc=$?
-  [ $rc = 0 ] || grep -E "✘|Expectation failed|recorded an issue|error:" "$WORK/test-$1.log" | sed 's/^/    /' | head -12
-  return $rc
+  # A test whose scenario didn't reach it is skipped, and xcodebuild still exits 0
+  [ $rc = 0 ] && grep -q "✔ Test $2() passed" "$WORK/test-$1.log" && return 0
+  grep -E "✘|Expectation failed|recorded an issue|skipped|\\.swift:[0-9]+:[0-9]+: error:" "$WORK/test-$1.log" | sed 's/^/    /' | head -12
+  return 1
 }
 
 check() { # <label> <command...>
