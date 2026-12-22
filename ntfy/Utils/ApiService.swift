@@ -5,6 +5,12 @@ class ApiService {
     static let userAgent = "ntfy/\(Config.version) (build \(Config.build); iOS \(Config.osVersion))"
     
     private let tag = "ApiService"
+    private let sessionConfiguration: () -> URLSessionConfiguration
+
+    /// Tests pass a configuration with a stub URLProtocol
+    init(sessionConfiguration: @escaping () -> URLSessionConfiguration = { .default }) {
+        self.sessionConfiguration = sessionConfiguration
+    }
     
     func poll(subscription: Subscription, user: BasicUser?, completionHandler: @escaping ([Message]?, Error?) -> Void) {
         guard let url = URL(string: subscription.urlString()) else {
@@ -211,7 +217,7 @@ class ApiService {
     }
     
     private func newSession(timeout: TimeInterval) -> URLSession {
-        let sessionConfig = URLSessionConfiguration.default
+        let sessionConfig = sessionConfiguration()
         sessionConfig.timeoutIntervalForRequest = timeout
         sessionConfig.timeoutIntervalForResource = timeout
         return URLSession(configuration: sessionConfig)
