@@ -19,6 +19,23 @@ struct DeviceDeliveryIntegrationTests {
         return DeviceRegistrar(store: store, defaults: defaults, idStore: idStore, client: client, fcm: fcm)
     }
 
+    /// The rollout's state crosses launches in a file: xcodebuild reinstalls the app before each launch, and the new
+    /// container can miss a UserDefaults write that cfprefsd hasn't saved yet
+    private func handOff(suite: String) throws {
+        let domain = UserDefaults(suiteName: suite)?.persistentDomain(forName: suite) ?? [:]
+        try PropertyListSerialization.data(fromPropertyList: domain, format: .binary, options: 0).write(to: try handOffFile())
+    }
+
+    private func pickUp(suite: String) throws {
+        let data = try Data(contentsOf: try handOffFile())
+        let domain = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        UserDefaults(suiteName: suite)?.setPersistentDomain(domain, forName: suite)
+    }
+
+    private func handOffFile() throws -> URL {
+        URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["NTFY_INTEGRATION_STATE"]))
+    }
+
     /// Runs main-queue work until the condition holds; the deadline only bounds real HTTP calls to the server
     private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
         let deadline = Date().addingTimeInterval(30)
@@ -116,10 +133,12 @@ struct DeviceDeliveryIntegrationTests {
 
         #expect(client.requests.map(\.delivery) == [.topic])
         #expect(registrar.usesFcmTopics)
+        try handOff(suite: "Integration.rollout")
     }
 
     @Test(.enabled(if: scenario == "rollout-2"))
     func rolloutFlipSwitchesToDevice() async throws {
+        try pickUp(suite: "Integration.rollout")
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
         let idStore = KeychainDeviceIdStore(service: "io.heckel.ntfy.integration")
         let registrar = try registrar(suite: "Integration.rollout", idStore: idStore)

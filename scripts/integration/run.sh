@@ -55,6 +55,7 @@ stop_server() {
 
 run_test() { # <scenario> <test name>
   TEST_RUNNER_NTFY_INTEGRATION="$1" TEST_RUNNER_NTFY_INTEGRATION_PUSH="$(cd "$(dirname "$IOS_PUSH")" && pwd)/$(basename "$IOS_PUSH")" \
+    TEST_RUNNER_NTFY_INTEGRATION_STATE="$(cd "$WORK" && pwd)/state.plist" \
     xcodebuild test-without-building "${XCODE_FLAGS[@]}" -destination "$DESTINATION" \
     -only-testing:"ntfyTests/DeviceDeliveryIntegrationTests/$2()" > "$WORK/test-$1.log" 2>&1
   local rc=$?
