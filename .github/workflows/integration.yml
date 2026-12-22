@@ -39,6 +39,18 @@ jobs:
           sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app"
           xcodebuild -version
 
+      # Each test is its own xcodebuild launch; booting once keeps them from each paying for a cold simulator.
+      # Booting starts here and finishes while the caches restore and the servers build.
+      - name: Boot simulator
+        run: |
+          # The iPhone 17 on the newest iOS runtime, as OS=latest picks it
+          udid=$(xcrun simctl list devices available -j | jq -r '.devices | to_entries
+            | map(select(.key | test("iOS-[0-9]+-[0-9]+$")) | .v = (.key | [scan("[0-9]+")] | map(tonumber)))
+            | sort_by(.v) | map(.value[] | select(.name == "iPhone 17")) | last | .udid')
+          xcrun simctl boot "$udid" || true
+          echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
+          echo "DESTINATION=platform=iOS Simulator,id=$udid" >> "$GITHUB_ENV"
+
       - name: Write dummy GoogleService-Info.plist
         run: scripts/dummy-firebase-plist.sh
 
@@ -71,16 +83,8 @@ jobs:
           scripts/integration/build-server.sh "$NTFY_OLD_REF" "$NTFY_OLD_SERVER"
           scripts/integration/fake-firebase-key.sh "$FIREBASE_KEY"
 
-      # Each test is its own xcodebuild launch; booting once here keeps them from each paying for a cold simulator
-      - name: Boot simulator
-        run: |
-          # The iPhone 17 on the newest iOS runtime, as OS=latest picks it
-          udid=$(xcrun simctl list devices available -j | jq -r '.devices | to_entries
-            | map(select(.key | test("iOS-[0-9]+-[0-9]+$")) | .v = (.key | [scan("[0-9]+")] | map(tonumber)))
-            | sort_by(.v) | map(.value[] | select(.name == "iPhone 17")) | last | .udid')
-          xcrun simctl boot "$udid" || true
-          xcrun simctl bootstatus "$udid" -b
-          echo "DESTINATION=platform=iOS Simulator,id=$udid" >> "$GITHUB_ENV"
+      - name: Wait for the simulator
+        run: xcrun simctl bootstatus "$SIMULATOR" -b
 
       - name: Run integration tests
         run: scripts/integration/run.sh

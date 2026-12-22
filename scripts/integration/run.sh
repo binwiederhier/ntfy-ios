@@ -139,7 +139,7 @@ trap stop_server EXIT
 mkdir -p "$WORK"
 if [ "${SKIP_BUILD:-}" != 1 ]; then
   echo "== build (APP_BASE_URL=http://127.0.0.1:$PORT)"
-  xcodebuild build-for-testing "${XCODE_FLAGS[@]}" -destination "$DESTINATION" APP_BASE_URL="http://127.0.0.1:$PORT" \
+  xcodebuild build-for-testing -showBuildTimingSummary "${XCODE_FLAGS[@]}" -destination "$DESTINATION" APP_BASE_URL="http://127.0.0.1:$PORT" \
     > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }
 fi
 [ $# -gt 0 ] || set -- topic device rollout old poll replay payload
