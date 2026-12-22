@@ -158,11 +158,13 @@ struct DeviceDeliveryIntegrationTests {
         #expect(!registrar.usesFcmTopics)
 
         _ = try await publish(topic: "it-rollout", message: "rollout send")
+        try handOff(suite: "Integration.rollout")
     }
 
     /// The server rolls the device back: the app subscribes its FCM topics again, then reports topic
     @Test(.enabled(if: scenario == "rollout-3"))
     func rollbackSwitchesTheAppBackToTopics() async throws {
+        try pickUp(suite: "Integration.rollout")
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
         let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
         #expect(!registrar.usesFcmTopics)
@@ -175,12 +177,14 @@ struct DeviceDeliveryIntegrationTests {
         #expect(client.requests.map(\.delivery) == [.device, .topic])
         #expect(fcm.subscribed.contains("it-rollout"))
         #expect(fcm.subscribed.contains(DeviceRegistrar.pollTopic))
+        try handOff(suite: "Integration.rollout")
     }
 
     /// The server lost the row (deleted, or a restored database): the app's next registration makes a new one, and
     /// the app keeps the id it gets back
     @Test(.enabled(if: scenario == "rollout-4"))
     func lostRowIsRegisteredAgain() async throws {
+        try pickUp(suite: "Integration.rollout")
         _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
         let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
         let oldId = try rolloutIdStore.load()
@@ -195,11 +199,13 @@ struct DeviceDeliveryIntegrationTests {
         #expect(response.id != nil)
         #expect(try rolloutIdStore.load() == response.id)
         #expect(registrar.usesFcmTopics)
+        try handOff(suite: "Integration.rollout")
     }
 
     /// The last subscription is removed: the app deletes its registration and forgets the id
     @Test(.enabled(if: scenario == "rollout-5"))
     func removingTheLastSubscriptionDeletesTheRegistration() async throws {
+        try pickUp(suite: "Integration.rollout")
         let subscription = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "it-rollout")
         let registrar = try registrar(suite: "Integration.rollout", idStore: rolloutIdStore)
         let id = try #require(try rolloutIdStore.load())
