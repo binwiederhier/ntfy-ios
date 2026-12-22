@@ -57,6 +57,18 @@ jobs:
           path: build/servers
           key: ntfy-${{ runner.os }}-${{ env.NTFY_REF }}-${{ env.NTFY_OLD_REF }}-${{ hashFiles('scripts/integration/build-server.sh', 'scripts/integration/dump_ios_push_test.go') }}
 
+      # Each test is its own xcodebuild launch; booting once keeps them from each paying for a cold simulator.
+      # It boots after the cache restore, which it slows down, and run.sh waits for it after building the app.
+      - name: Boot simulator
+        run: |
+          # The iPhone 17 on the newest iOS runtime, as OS=latest picks it
+          udid=$(xcrun simctl list devices available -j | jq -r '.devices | to_entries
+            | map(select(.key | test("iOS-[0-9]+-[0-9]+$")) | .v = (.key | [scan("[0-9]+")] | map(tonumber)))
+            | sort_by(.v) | map(.value[] | select(.name == "iPhone 17")) | last | .udid')
+          xcrun simctl boot "$udid" || true
+          echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
+          echo "DESTINATION=platform=iOS Simulator,id=$udid" >> "$GITHUB_ENV"
+
       - uses: actions/setup-go@v5
         if: steps.servers.outputs.cache-hit != 'true'
         with:
@@ -75,7 +87,7 @@ jobs:
         run: scripts/integration/run.sh
 
       - name: Upload logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: integration-logs
