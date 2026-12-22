@@ -142,6 +142,11 @@ if [ "${SKIP_BUILD:-}" != 1 ]; then
   xcodebuild build-for-testing -showBuildTimingSummary "${XCODE_FLAGS[@]}" -destination "$DESTINATION" APP_BASE_URL="http://127.0.0.1:$PORT" \
     > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }
 fi
+# CI boots the simulator in the background while the app builds
+if [ -n "${SIMULATOR:-}" ]; then
+  echo "== wait for the simulator"
+  xcrun simctl bootstatus "$SIMULATOR" -b > "$WORK/boot.log" 2>&1 || { tail -5 "$WORK/boot.log"; exit 1; }
+fi
 [ $# -gt 0 ] || set -- topic device rollout old poll replay payload
 for s in "$@"; do
   echo "== $s"
