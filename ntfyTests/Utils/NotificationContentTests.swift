@@ -83,4 +83,38 @@ struct NotificationContentTests {
         #expect(userInfo["base_url"] as? String == "https://ntfy.sh")
         #expect(Message.from(userInfo: userInfo)?.id == "id1")
     }
+
+    @Test(arguments: [(0, ""), (1, "ntfyActions"), (5, "ntfyActions")])
+    func actionsSetTheCategory(count: Int, category: String) {
+        let actions = (0..<count).map { Action(id: "a\($0)", action: "view", label: "Open \($0)", url: "https://example.com") }
+        let content = UNMutableNotificationContent()
+        content.modify(message: Message(id: "id1", time: 1, event: "message", topic: "alerts", message: "Body", actions: actions), baseUrl: "https://ntfy.sh")
+        #expect(content.categoryIdentifier == category)
+    }
+
+    private func attachmentBody(_ attachment: MessageAttachment?, body: String = "Body") async -> String {
+        let content = UNMutableNotificationContent()
+        content.modify(message: Message(id: "id1", time: 1, event: "message", topic: "alerts", message: body, attachment: attachment), baseUrl: "https://ntfy.sh")
+        await withCheckedContinuation { continuation in
+            content.attachImageIfNeeded(message: Message(id: "id1", time: 1, event: "message", topic: "alerts", message: body, attachment: attachment), user: nil) {
+                continuation.resume()
+            }
+        }
+        return content.body
+    }
+
+    /// A file the NSE can't show as an image is named in the body instead
+    @Test func fileAttachmentIsSummarizedInTheBody() async {
+        let attachment = MessageAttachment(name: "report.pdf", type: "application/pdf", size: 2048, expires: nil, url: "https://example.com/report.pdf")
+        #expect(await attachmentBody(attachment) == "Body\n\nAttachment: report.pdf, \(formatBytes(2048))")
+    }
+
+    @Test func expiredAttachmentSaysSo() async {
+        let attachment = MessageAttachment(name: "old.zip", type: "application/zip", size: nil, expires: 1, url: "https://example.com/old.zip")
+        #expect(await attachmentBody(attachment, body: "") == "Attachment: old.zip, expired")
+    }
+
+    @Test func noAttachmentLeavesTheBody() async {
+        #expect(await attachmentBody(nil) == "Body")
+    }
 }
