@@ -145,3 +145,41 @@ struct NotificationTests {
         #expect(!valid.isExpired(referenceDate: now))
     }
 }
+
+/// How the list shows a stored notification: emoji tags go before the title, or before the message without a title
+@MainActor
+struct NotificationListFormatTests {
+    private let store = Store(inMemory: true)
+
+    private func notification(title: String, message: String = "Body", tags: String = "") -> ntfy.Notification {
+        let notification = ntfy.Notification(context: store.context)
+        notification.title = title
+        notification.message = message
+        notification.tags = tags
+        return notification
+    }
+
+    struct Case: Sendable, CustomTestStringConvertible {
+        let title: String
+        let tags: String
+        let wantTitle: String?
+        let wantMessage: String
+        var testDescription: String { "title \"\(title)\", tags \"\(tags)\"" }
+    }
+
+    @Test(arguments: [
+        Case(title: "Backup", tags: "warning,backup", wantTitle: "⚠️ Backup", wantMessage: "Body"),
+        Case(title: "Backup", tags: "backup", wantTitle: "Backup", wantMessage: "Body"),
+        Case(title: "", tags: "warning", wantTitle: nil, wantMessage: "⚠️ Body"),
+        Case(title: "", tags: "", wantTitle: nil, wantMessage: "Body"),
+    ])
+    func emojiTagsLeadTheTitleOrTheMessage(_ tt: Case) {
+        let notification = notification(title: tt.title, tags: tt.tags)
+        #expect(notification.formatTitle() == tt.wantTitle)
+        #expect(notification.formatMessage() == tt.wantMessage)
+    }
+
+    @Test func nonEmojiTagsAreListedSeparately() {
+        #expect(notification(title: "T", tags: "warning,backup,tada").nonEmojiTags() == ["backup"])
+    }
+}
