@@ -36,7 +36,7 @@ start_server() { # <binary> <default delivery, or - for an old server> <state di
   else
     "$1" --log-level debug serve --listen-http 127.0.0.1:$PORT --base-url http://127.0.0.1:$PORT \
       --cache-file "$3/cache.db" --auth-file "$3/auth.db" --auth-default-access read-write \
-      --firebase-key-file "$FIREBASE_KEY" --firebase-default-delivery "$2" > "$3/server.log" 2>&1 &
+      --firebase-key-file "$FIREBASE_KEY" --experimental-firebase-default-delivery "$2" > "$3/server.log" 2>&1 &
   fi
   SERVER_PID=$!
   wait_for 10 curl -sf "127.0.0.1:$PORT/v1/health" && return
