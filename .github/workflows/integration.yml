@@ -1,0 +1,94 @@
+name: Integration
+
+# The app in the simulator against a local ntfy server: device registration, delivery switching, polls and deleted
+# messages. Runs next to CI, so it doesn't hold up the unit tests. See docs/dev/testing.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  XCODE_VERSION: "26.6"
+  GO_VERSION: "1.26"
+  # The first release with /v1/devices and the iOS device push, and the last one without them
+  NTFY_REF: v2.39.0
+  NTFY_OLD_REF: v2.38.4
+
+jobs:
+  integration:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      NTFY_SERVER: build/servers/ntfy
+      NTFY_OLD_SERVER: build/servers/ntfy-old
+      FIREBASE_KEY: build/servers/firebase.json
+      IOS_PUSH: build/servers/ios-push.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app"
+          xcodebuild -version
+
+      - name: Write dummy GoogleService-Info.plist
+        run: scripts/dummy-firebase-plist.sh
+
+      # Saved by the CI workflow on main; this job only reads it
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build
+          key: build-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-${{ hashFiles('ntfy.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: build-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-
+
+      - name: Cache ntfy servers
+        id: servers
+        uses: actions/cache@v4
+        with:
+          path: build/servers
+          key: ntfy-${{ runner.os }}-${{ env.NTFY_REF }}-${{ env.NTFY_OLD_REF }}-${{ hashFiles('scripts/integration/build-server.sh', 'scripts/integration/dump_ios_push_test.go') }}
+
+      # Each test is its own xcodebuild launch; booting once keeps them from each paying for a cold simulator.
+      # It boots after the cache restore, which it slows down, and run.sh waits for it after building the app.
+      - name: Boot simulator
+        run: |
+          # The iPhone 17 on the newest iOS runtime, as OS=latest picks it
+          udid=$(xcrun simctl list devices available -j | jq -r '.devices | to_entries
+            | map(select(.key | test("iOS-[0-9]+-[0-9]+$")) | .v = (.key | [scan("[0-9]+")] | map(tonumber)))
+            | sort_by(.v) | map(.value[] | select(.name == "iPhone 17")) | last | .udid')
+          xcrun simctl boot "$udid" || true
+          echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
+          echo "DESTINATION=platform=iOS Simulator,id=$udid" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-go@v5
+        if: steps.servers.outputs.cache-hit != 'true'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build ntfy servers
+        if: steps.servers.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build/servers
+          scripts/integration/build-server.sh "$NTFY_REF" "$NTFY_SERVER" "$IOS_PUSH"
+          scripts/integration/build-server.sh "$NTFY_OLD_REF" "$NTFY_OLD_SERVER"
+          scripts/integration/fake-firebase-key.sh "$FIREBASE_KEY"
+
+      - name: Run integration tests
+        run: scripts/integration/run.sh
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-logs
+          path: build/integration

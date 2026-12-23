@@ -51,6 +51,34 @@ xcodebuild test \
 In Xcode, `Cmd+U` runs the same tests. CI (`.github/workflows/ci.yml`) runs lint, then tests, on every pull request and
 push to `main`.
 
+## Integration tests
+
+`DeviceDeliveryIntegrationTests` runs the app's real `DeviceRegistrar`, `ApiService` and `Store` against a local
+`ntfy serve`. It covers registration, the topic and device switch, a rollout flip in the server's database, an old
+server, polls and deleted messages (why those matter: [delivery.md](delivery.md)), and the server's real iOS push.
+Firebase is faked on both ends:
+- the app's topic calls are recorded;
+- the server gets a throwaway key that can't reach Google, so a device send is checked in its log ("Queued Firebase
+  message").
+
+`.github/workflows/integration.yml` runs them next to CI. Locally (needs Go):
+
+```bash
+mkdir -p build/servers
+scripts/integration/build-server.sh v2.39.0 build/servers/ntfy build/servers/ios-push.json
+scripts/integration/build-server.sh v2.38.4 build/servers/ntfy-old
+scripts/integration/fake-firebase-key.sh build/servers/firebase.json
+NTFY_SERVER=build/servers/ntfy NTFY_OLD_SERVER=build/servers/ntfy-old FIREBASE_KEY=build/servers/firebase.json \
+  IOS_PUSH=build/servers/ios-push.json scripts/integration/run.sh [scenario...]
+```
+
+Use the refs from `integration.yml`. A run starts one server per scenario on port 18090, and builds the app with
+`APP_BASE_URL` pointing at it. Without `NTFY_INTEGRATION` set, these tests are skipped, so `xcodebuild test` doesn't
+need a server.
+
+Not covered, and checked on a phone before a release: real FCM/APNs delivery, and a real Firebase installation ID (the
+simulator with the placeholder plist gets none).
+
 ## Known gaps
 
 - Unit tests cover helpers, message parsing, notification content and the `Store`. `ApiService`,
@@ -64,7 +92,6 @@ push to `main`.
 1. **Integration layer.** Let `ApiService` take a `URLSessionConfiguration`, then stub responses with a
    [`URLProtocol`](https://developer.apple.com/documentation/foundation/urlprotocol) subclass. Cover polling and the
    NSE's `poll_request` fetch.
-2. **Real server.** Run `ntfy serve` on the CI runner and exercise publish, poll and auth end to end over HTTP.
-3. **End-to-end layer.** Add a UI test target. Use `xcrun simctl push` to deliver sample payloads to the simulator
+2. **End-to-end layer.** Add a UI test target. Use `xcrun simctl push` to deliver sample payloads to the simulator
    and check what the app and NSE do with them.
-4. **Coverage gate.** Once the layers above exist, run with `-enableCodeCoverage YES` and fail CI below a threshold.
+3. **Coverage gate.** Once the layers above exist, run with `-enableCodeCoverage YES` and fail CI below a threshold.
