@@ -25,6 +25,7 @@ struct NotificationListView: View {
     @State private var showingRenameSheet = false
     @State private var newDisplayName = ""
     @State private var showingCriticalAlertsDenied = false
+    @State private var testNotificationError: String?
     
     private var subscriptionManager: SubscriptionManager {
         return SubscriptionManager(store: store)
@@ -208,6 +209,14 @@ struct NotificationListView: View {
         } message: {
             Text("Critical alerts were not allowed. You can enable them in the iOS notification settings for ntfy.")
         }
+        .alert("Test notification not sent", isPresented: Binding(
+            get: { testNotificationError != nil },
+            set: { if !$0 { testNotificationError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(testNotificationError ?? "")
+        }
         .onDisappear {
             if delegate.selectedBaseUrl == subscription.urlString() {
                 delegate.selectedBaseUrl = nil
@@ -289,9 +298,13 @@ struct NotificationListView: View {
             title: "Test: You can set a title if you like",
             priority: priority,
             tags: tags
-        ) {
+        ) { error in
             DispatchQueue.main.async {
-                subscriptionManager.poll(subscription)
+                if let error {
+                    testNotificationError = error.localizedDescription
+                } else {
+                    subscriptionManager.poll(subscription)
+                }
             }
         }
     }

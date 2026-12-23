@@ -71,7 +71,7 @@ Firebase is faked on both ends:
 
 ```bash
 mkdir -p build/servers
-scripts/integration/build-server.sh 0e0540b0aa3e981bda861e4db44b9ae1b05707d6 build/servers/ntfy build/servers/ios-push.json
+scripts/integration/build-server.sh v2.39.0 build/servers/ntfy build/servers/ios-push.json
 scripts/integration/build-server.sh v2.38.4 build/servers/ntfy-old
 scripts/integration/fake-firebase-key.sh build/servers/firebase.json
 NTFY_SERVER=build/servers/ntfy NTFY_OLD_SERVER=build/servers/ntfy-old FIREBASE_KEY=build/servers/firebase.json \

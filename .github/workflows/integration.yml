@@ -18,8 +18,8 @@ concurrency:
 env:
   XCODE_VERSION: "26.6"
   GO_VERSION: "1.26"
-  # ntfy with /v1/devices and the iOS device push (binwiederhier/ntfy#2315), and the last release without them
-  NTFY_REF: 0e0540b0aa3e981bda861e4db44b9ae1b05707d6
+  # The first release with /v1/devices and the iOS device push, and the last one without them
+  NTFY_REF: v2.39.0
   NTFY_OLD_REF: v2.38.4
 
 jobs:
