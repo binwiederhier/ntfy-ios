@@ -66,6 +66,7 @@ class NotificationService: UNNotificationServiceExtension {
             contentHandler(request.content)
             return
         }
+        content.badge = (store?.totalUnreadNotificationCount() ?? 0) as NSNumber
         let user = store?.getBasicUser(baseUrl: baseUrl)
         content.modify(message: message, baseUrl: baseUrl)
         content.attachImageIfNeeded(message: message, user: user) {

@@ -291,6 +291,32 @@ class Store: ObservableObject {
         }
     }
     
+    // MARK: Read / unread status
+    
+    func markAsRead(allNotificationsFor subscription: Subscription) {
+        context.performAndWait {
+            // Called when leaving a topic, which may just have been unsubscribed (deleted).
+            guard subscription.managedObjectContext != nil, let notifications = subscription.notifications else { return }
+            let unread = notifications.compactMap { $0 as? Notification }.filter(\.unread)
+            guard !unread.isEmpty else { return }
+            Log.d(Store.tag, "Marking \(unread.count) notification(s) for subscription \(subscription.urlString()) as read")
+            do {
+                unread.forEach { $0.unread = false }
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot mark notifications as read", error)
+                rollbackAndRefresh()
+            }
+        }
+    }
+    
+    func totalUnreadNotificationCount() -> Int {
+        // A count query, so the NSE (tight memory limit) doesn't load every notification.
+        let request = Notification.fetchRequest()
+        request.predicate = NSPredicate(format: "unread == YES")
+        return context.performAndWait { (try? context.count(for: request)) ?? 0 }
+    }
+    
     // MARK: Users
     
     func saveUser(baseUrl: String, username: String, password: String) {
@@ -543,6 +569,7 @@ class Store: ObservableObject {
             notification.tags = message.tags?.joined(separator: ",") ?? ""
             notification.actions = Actions.shared.encode(message.actions)
             notification.click = message.click ?? ""
+            notification.unread = true
             notification.attachmentName = message.attachment?.name
             notification.attachmentType = message.attachment?.type
             notification.attachmentSize = message.attachment?.size ?? 0

@@ -28,6 +28,7 @@ struct AppMain: App {
                     Log.d(tag, "App became active, refreshing objects")
                     store.hardRefresh()
                     delegate.refreshNotificationSettings()
+                    updateBadge()
 
                     // Device delivery only: catch up on pushes ntfy or APNs dropped, since device sends are not retried.
                     // Topic delivery keeps only the poll it always had, at launch (SubscriptionListView.onAppear).
@@ -39,6 +40,25 @@ struct AppMain: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                     DeviceRegistrar.shared.appWillResignActive()
                 }
+                .onReceive(
+                    NotificationCenter.default
+                        .publisher(for: .NSManagedObjectContextDidSave, object: store.context)
+                        .receive(on: DispatchQueue.main)
+                ) { _ in
+                    // Every read, delete, poll and unsubscribe saves this context, so the badge is updated here only.
+                    // The NSE saves in another process and sets the badge itself.
+                    updateBadge()
+                }
+        }
+    }
+
+    /// Sets the app icon badge to the total unread count.
+    private func updateBadge() {
+        let count = store.totalUnreadNotificationCount()
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(count)
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = count
         }
     }
 }

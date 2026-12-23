@@ -13,6 +13,7 @@ This document is to keep track of the feature parity between the iOS and Android
 | Send test notification                | :white_check_mark: | :white_check_mark: | Not fully implemented                                                                                         |
 | Unsubscribe from topic                | :white_check_mark: | :white_check_mark: |
 | Delete notifications                  | :white_check_mark: | :white_check_mark: |
+| Unread indicators                     | :white_check_mark: | :white_check_mark: | Dot and per-topic count, read when leaving the topic. iOS also sets the app icon badge                    |
 | Notification priority                 | :warning:          | :white_check_mark: | No priority filtering                                                                                         |
 | Tags and emojis                       | :white_check_mark: | :white_check_mark: |
 | Click action                          | :warning:          | :white_check_mark: | Only direct notification click                                                                                |
