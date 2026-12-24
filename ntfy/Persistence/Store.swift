@@ -5,12 +5,48 @@ import Combine
 /// Handles all persistence in the app by storing/loading subscriptions and notifications using Core Data.
 /// There are sadly a lot of hacks in here, because I don't quite understand this fully.
 class Store: ObservableObject {
+    private enum Constants {
+        static let kilobyte: Int64 = 1024
+        static let megabyte = kilobyte * 1024
+
+        static let autoDownloadNever: Int64 = 0
+        static let autoDownloadAlways: Int64 = 1
+        static let autoDownload100KB = 100 * kilobyte
+        static let autoDownload500KB = 500 * kilobyte
+        static let autoDownloadDefault = megabyte
+        static let autoDownload5MB = 5 * megabyte
+        static let autoDownload10MB = 10 * megabyte
+        static let autoDownload50MB = 50 * megabyte
+    }
+
     static let shared = Store()
     static let tag = "Store"
     static let appGroup = "group.io.heckel.ntfy" // Must match app group of ntfy = ntfyNSE targets
     static let modelName = "ntfy" // Must match .xdatamodeld folder
+    /// How far the poll cursor must be past a deleted message before a poll can't return it (docs/dev/delivery.md)
+    static let deletedIdWindow: Int64 = 3600
     static let prefKeyDefaultBaseUrl = "defaultBaseUrl"
-    
+    static let prefKeyAttachmentAutoDownloadMaxSize = "attachmentAutoDownloadMaxSize"
+    static let prefKeyCriticalAlertsEnabled = "criticalAlertsEnabled"
+    static let autoDownloadNever = Constants.autoDownloadNever
+    static let autoDownloadAlways = Constants.autoDownloadAlways
+    static let autoDownload100KB = Constants.autoDownload100KB
+    static let autoDownload500KB = Constants.autoDownload500KB
+    static let autoDownloadDefault = Constants.autoDownloadDefault
+    static let autoDownload5MB = Constants.autoDownload5MB
+    static let autoDownload10MB = Constants.autoDownload10MB
+    static let autoDownload50MB = Constants.autoDownload50MB
+    private static let sharedDefaults = UserDefaults(suiteName: Store.appGroup)!
+    private static let sharedDefaultsKeyCriticalAlertsAuthorized = "criticalAlertsAuthorized"
+    // Loaded once and shared, so multiple stores (e.g. in-memory ones for previews and tests)
+    // don't register duplicate entity descriptions for the same managed object subclasses.
+    static let model: NSManagedObjectModel = {
+        guard let url = Bundle.main.url(forResource: Store.modelName, withExtension: "momd"),
+              let model = NSManagedObjectModel(contentsOf: url) else {
+            fatalError("Cannot load Core Data model \(Store.modelName)")
+        }
+        return model
+    }()
     private let container: NSPersistentContainer
     var context: NSManagedObjectContext {
         return container.viewContext
@@ -23,9 +59,11 @@ class Store: ObservableObject {
             .appendingPathComponent("ntfy.sqlite")
         let description = NSPersistentStoreDescription(url: storeUrl)
         description.setOption(true as NSNumber, forKey: NSPersistentStoreRemoteChangeNotificationPostOptionKey)
+        description.shouldMigrateStoreAutomatically = true
+        description.shouldInferMappingModelAutomatically = true
 
         // Set up container and observe changes from app extension
-        container = NSPersistentContainer(name: Store.modelName)
+        container = NSPersistentContainer(name: Store.modelName, managedObjectModel: Store.model)
         container.persistentStoreDescriptions = [description]
         container.loadPersistentStores { description, error in
             if let error = error {
@@ -62,7 +100,7 @@ class Store: ObservableObject {
         context.rollback()
         hardRefresh()
     }
-    
+
     func hardRefresh() {
         // `refreshAllObjects` only refreshes objects from which the cache is invalid. With a staleness intervall of -1 the cache never invalidates.
         // We set the `stalenessInterval` to 0 to make sure that changes in the app extension get processed correctly.
@@ -72,41 +110,86 @@ class Store: ObservableObject {
         context.refreshAllObjects()
         context.stalenessInterval = -1
     }
-    
+
     // MARK: Subscriptions
     
     func saveSubscription(baseUrl: String, topic: String) -> Subscription {
-        let subscription = Subscription(context: context)
-        subscription.baseUrl = normalizeBaseUrl(baseUrl)
-        subscription.topic = topic
-        DispatchQueue.main.sync {
+        // Callers may be on a background queue. Only touch the returned object on the main queue.
+        context.performAndWait {
+            let subscription = Subscription(context: context)
+            subscription.baseUrl = normalizeBaseUrl(baseUrl)
+            subscription.topic = topic
             Log.d(Store.tag, "Storing subscription baseUrl=\(subscription.baseUrl ?? "?"), topic=\(topic)")
             try? context.save()
+            return subscription
         }
-        return subscription
     }
     
     func getSubscription(baseUrl: String, topic: String) -> Subscription? {
-        let fetchRequest = Subscription.fetchRequest()
-        let baseUrlPredicate = NSPredicate(format: "baseUrl = %@", normalizeBaseUrl(baseUrl))
-        let topicPredicate = NSPredicate(format: "topic = %@", topic)
-        
-        fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [baseUrlPredicate, topicPredicate])
-        
-        return try? context.fetch(fetchRequest).first
+        try? fetchSubscription(baseUrl: baseUrl, topic: topic)
     }
     
     func getSubscriptions() -> [Subscription]? {
         return try? context.fetch(Subscription.fetchRequest())
     }
 
-    func updateSubscriptionBaseUrl(_ subscription: Subscription, baseUrl: String) {
-        subscription.baseUrl = normalizeBaseUrl(baseUrl)
-        try? context.save()
+    func updateSubscription(subscription: Subscription, displayName: String?) {
+        let name = displayName.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
+        context.performAndWait {
+            do {
+                if let name = name, !name.isEmpty, name != String(subscription.defaultDisplayName().prefix(64)) {
+                    subscription.customDisplayName = name
+                } else {
+                    subscription.customDisplayName = nil
+                }
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot save display name", error)
+                rollbackAndRefresh()
+            }
+        }
     }
-    
+
+    func updateSubscription(subscription: Subscription, criticalAlerts: CriticalAlertsSetting) {
+        context.performAndWait {
+            do {
+                subscription.criticalAlerts = criticalAlerts.rawValue
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot save critical alerts setting", error)
+                rollbackAndRefresh()
+            }
+        }
+    }
+
+    func completeAttachmentDownload(notificationID: String, localPath: String, resolvedType: String?, resolvedSize: Int64) {
+        context.performAndWait {
+            let request = Notification.fetchRequest()
+            request.predicate = NSPredicate(format: "id = %@", notificationID)
+            guard let notification = try? context.fetch(request).first else {
+                return
+            }
+
+            notification.attachmentLocalPath = localPath
+            notification.attachmentProgress = AttachmentProgressState.done.persistedValue
+            if resolvedSize > 0 {
+                notification.attachmentSize = resolvedSize
+            }
+            if let resolvedType, !resolvedType.isEmpty {
+                notification.attachmentType = resolvedType
+            }
+            try? context.save()
+        }
+    }
+
     func delete(subscription: Subscription) {
         context.performAndWait {
+            if let notifications = subscription.notifications {
+                notifications.forEach { notification in
+                    guard let notification = notification as? Notification else { return }
+                    deleteAttachmentLocalFile(for: notification)
+                }
+            }
             context.delete(subscription)
             try? context.save()
         }
@@ -114,41 +197,57 @@ class Store: ObservableObject {
     
     // MARK: Notifications
     
+    /// Saves a pushed message. Pushes never move `lastNotificationId` (the poll's `since`): a push for B
+    /// must not make the next poll skip an A whose push was dropped. Only polls move it.
     func save(notificationFromMessage message: Message, withSubscription subscription: Subscription) {
-        save(notificationsFromMessages: [message], withSubscription: subscription)
-    }
-
-    func save(notificationsFromMessages messages: [Message], withSubscription subscription: Subscription) {
-        guard !messages.isEmpty else { return }
-
         context.performAndWait {
             do {
-                for message in messages {
-                    let notification = Notification(context: context)
-                    notification.id = message.id
-                    notification.time = message.time
-                    notification.message = message.message ?? ""
-                    notification.title = message.title ?? ""
-                    notification.priority = (message.priority != nil && message.priority != 0) ? message.priority! : 3
-                    notification.tags = message.tags?.joined(separator: ",") ?? ""
-                    notification.actions = Actions.shared.encode(message.actions)
-                    notification.click = message.click ?? ""
-                    notification.subscription = subscription
-                    subscription.addToNotifications(notification)
-                    subscription.lastNotificationId = message.id
-                    Log.d(Store.tag, "Storing notification with ID \(notification.id ?? "<unknown>")")
+                _ = try saveNotifications([message], withSubscription: subscription, source: .push)
+            } catch let error {
+                Log.w(Store.tag, "Cannot store notification (fromMessage)", error)
+                rollbackAndRefresh()
+            }
+        }
+    }
+
+    func save(notificationFromMessage message: Message, baseUrl: String, topic: String) -> Bool {
+        var didSave = false
+        context.performAndWait {
+            do {
+                guard let subscription = try fetchSubscription(baseUrl: baseUrl, topic: topic) else {
+                    return
                 }
-                try context.save()
+                _ = try saveNotifications([message], withSubscription: subscription, source: .push)
+                didSave = true
             } catch let error {
                 Log.w(Store.tag, "Cannot store notifications (fromMessages)", error)
                 rollbackAndRefresh()
             }
         }
+        return didSave
+    }
+
+    /// Saves the result of a poll and moves `lastNotificationId` to its last message. Returns only the
+    /// messages that were not stored yet (e.g. by a push) and not deleted, so callers notify for those alone.
+    @discardableResult
+    func save(polledMessages messages: [Message], withSubscription subscription: Subscription) -> [Message] {
+        var saved: [Message] = []
+        context.performAndWait {
+            do {
+                saved = try saveNotifications(messages, withSubscription: subscription, source: .poll)
+            } catch let error {
+                Log.w(Store.tag, "Cannot store notifications (fromMessages)", error)
+                rollbackAndRefresh()
+            }
+        }
+        return saved
     }
     
     func delete(notification: Notification) {
         context.performAndWait {
             Log.d(Store.tag, "Deleting notification \(notification.id ?? "")")
+            deleteAttachmentLocalFile(for: notification)
+            rememberDeleted(notification, cursorTime: cursorTime(of: notification.subscription))
             context.delete(notification)
             try? context.save()
         }
@@ -158,7 +257,10 @@ class Store: ObservableObject {
         context.performAndWait {
             Log.d(Store.tag, "Deleting \(notifications.count) notification(s)")
             do {
+                let cursorTimes = Dictionary(Set(notifications.compactMap(\.subscription)).map { ($0.objectID, cursorTime(of: $0)) }) { first, _ in first }
                 notifications.forEach { notification in
+                    deleteAttachmentLocalFile(for: notification)
+                    rememberDeleted(notification, cursorTime: notification.subscription.flatMap { cursorTimes[$0.objectID] } ?? nil)
                     context.delete(notification)
                 }
                 try context.save()
@@ -174,8 +276,12 @@ class Store: ObservableObject {
             guard let notifications = subscription.notifications else { return }
             Log.d(Store.tag, "Deleting all \(notifications.count) notification(s) for subscription \(subscription.urlString())")
             do {
+                let cursorTime = cursorTime(of: subscription)
                 notifications.forEach { notification in
-                    context.delete(notification as! Notification)
+                    guard let notification = notification as? Notification else { return }
+                    deleteAttachmentLocalFile(for: notification)
+                    rememberDeleted(notification, cursorTime: cursorTime)
+                    context.delete(notification)
                 }
                 try context.save()
             } catch let error {
@@ -188,22 +294,85 @@ class Store: ObservableObject {
     // MARK: Users
     
     func saveUser(baseUrl: String, username: String, password: String) {
-        do {
-            let user = getUser(baseUrl: baseUrl) ?? User(context: context)
-            user.baseUrl = normalizeBaseUrl(baseUrl)
-            user.username = username
-            user.password = password
-            try context.save()
-        } catch let error {
-            Log.w(Store.tag, "Cannot store user", error)
-            rollbackAndRefresh()
+        // Called from a background queue when subscribing with a login.
+        context.performAndWait {
+            do {
+                let user = getUser(baseUrl: baseUrl) ?? User(context: context)
+                user.baseUrl = normalizeBaseUrl(baseUrl)
+                user.username = username
+                user.password = password
+                try context.save()
+            } catch let error {
+                Log.w(Store.tag, "Cannot store user", error)
+                rollbackAndRefresh()
+            }
         }
     }
     
     func getUser(baseUrl: String) -> User? {
-        let request = User.fetchRequest()
-        request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [NSPredicate(format: "baseUrl = %@", normalizeBaseUrl(baseUrl))])
-        return try? context.fetch(request).first
+        try? fetchUser(baseUrl: baseUrl)
+    }
+
+    func getBasicUser(baseUrl: String) -> BasicUser? {
+        var basicUser: BasicUser?
+        context.performAndWait {
+            basicUser = try? fetchUser(baseUrl: baseUrl)?.toBasicUser()
+        }
+        return basicUser
+    }
+
+    func findSubscriptionMatch(forPollRequestTopic topic: String, preferredBaseUrl: String? = nil) -> (baseUrl: String, topic: String)? {
+        var match: (baseUrl: String, topic: String)?
+        context.performAndWait {
+            guard let subscriptions = try? context.fetch(Subscription.fetchRequest()) else {
+                Log.w(Store.tag, "\(#function): Can't find subscriptions with topic=\(topic)")
+                return
+            }
+            let normalizedPreferredBaseUrl = preferredBaseUrl.map(normalizeBaseUrl)
+            let normalizedDefaultBaseUrl = normalizeBaseUrl(Config.appBaseUrl)
+            let matchingSubscriptions = subscriptions.filter {
+                $0.urlHash() == topic || $0.topic == topic
+            }
+            Log.d(
+                Store.tag,
+                "\(#function) topic=\(topic) matched \(matchingSubscriptions.count) subscription(s)",
+                matchingSubscriptions.compactMap { subscription -> String? in
+                    guard let baseUrl = subscription.baseUrl, let topic = subscription.topic else {
+                        return nil
+                    }
+                    return topicUrl(baseUrl: baseUrl, topic: topic)
+                }
+            )
+
+            let prioritizedMatch = matchingSubscriptions.first {
+                guard let baseUrl = $0.baseUrl else {
+                    return false
+                }
+                if let normalizedPreferredBaseUrl {
+                    return normalizeBaseUrl(baseUrl) == normalizedPreferredBaseUrl
+                }
+                return false
+            } ?? matchingSubscriptions.first {
+                guard let baseUrl = $0.baseUrl, let subscriptionTopic = $0.topic else {
+                    return false
+                }
+                return subscriptionTopic == topic && normalizeBaseUrl(baseUrl) == normalizedDefaultBaseUrl
+            } ?? matchingSubscriptions.first
+
+            match = prioritizedMatch.flatMap { subscription in
+                guard let baseUrl = subscription.baseUrl, let topic = subscription.topic else {
+                    return nil
+                }
+                return (baseUrl, topic)
+            }
+            if match == nil {
+                Log.w(
+                    Store.tag,
+                    "\(#function) No poll request subscription match topic=\(topic) and preferredBaseUrl=\(normalizedPreferredBaseUrl ?? "<nil>")"
+                )
+            }
+        }
+        return match
     }
     
     func delete(user: User) {
@@ -232,11 +401,217 @@ class Store: ObservableObject {
         }
         return normalizeBaseUrl(baseUrl!)
     }
+
+    func getAttachmentAutoDownloadMaxSize() -> Int64 {
+        guard
+            let rawValue = getPreference(key: Store.prefKeyAttachmentAutoDownloadMaxSize)?.value,
+            let maxSize = Int64(rawValue)
+        else {
+            return Store.autoDownloadDefault
+        }
+        return maxSize
+    }
+
+    func saveAttachmentAutoDownloadMaxSize(_ maxSize: Int64) {
+        do {
+            let pref = getPreference(key: Store.prefKeyAttachmentAutoDownloadMaxSize) ?? Preference(context: context)
+            pref.key = Store.prefKeyAttachmentAutoDownloadMaxSize
+            pref.value = String(maxSize)
+            try context.save()
+        } catch let error {
+            Log.w(Store.tag, "Cannot store attachment auto-download preference", error)
+            rollbackAndRefresh()
+        }
+    }
+
+    func getCriticalAlertsEnabled() -> Bool {
+        getPreference(key: Store.prefKeyCriticalAlertsEnabled)?.value == "true"
+    }
+
+    func saveCriticalAlertsEnabled(_ enabled: Bool) {
+        do {
+            let pref = getPreference(key: Store.prefKeyCriticalAlertsEnabled) ?? Preference(context: context)
+            pref.key = Store.prefKeyCriticalAlertsEnabled
+            pref.value = String(enabled)
+            try context.save()
+        } catch let error {
+            Log.w(Store.tag, "Cannot store critical alerts preference", error)
+            rollbackAndRefresh()
+        }
+    }
+
+    /// The subscription's own setting wins. Without one (or for an unknown topic), the global toggle applies.
+    /// Called from the NSE's background thread, so all reads stay on the context queue.
+    func criticalAlertsEnabled(baseUrl: String, topic: String) -> Bool {
+        context.performAndWait {
+            switch getSubscription(baseUrl: baseUrl, topic: topic)?.criticalAlertsSetting ?? .useGlobal {
+            case .on:
+                return true
+            case .off:
+                return false
+            case .useGlobal:
+                return getCriticalAlertsEnabled()
+            }
+        }
+    }
+
+    /// True if critical alerts are on globally or for at least one topic.
+    func hasCriticalAlertsEnabled() -> Bool {
+        getCriticalAlertsEnabled() || (getSubscriptions() ?? []).contains { $0.criticalAlertsSetting == .on }
+    }
+
+    static func getCriticalAlertsAuthorized() -> Bool {
+        sharedDefaults.bool(forKey: sharedDefaultsKeyCriticalAlertsAuthorized)
+    }
+
+    static func saveCriticalAlertsAuthorized(_ enabled: Bool) {
+        sharedDefaults.set(enabled, forKey: sharedDefaultsKeyCriticalAlertsAuthorized)
+    }
+
+    func shouldAutoDownloadAttachment(_ attachment: MessageAttachment) -> Bool {
+        if attachment.isExpired() {
+            return false
+        }
+
+        let maxSize = getAttachmentAutoDownloadMaxSize()
+        if maxSize == Store.autoDownloadNever {
+            return false
+        }
+        if maxSize == Store.autoDownloadAlways {
+            return true
+        }
+        guard let size = attachment.size else {
+            return true
+        }
+        return size <= maxSize
+    }
+
+    func resolvedAttachmentAutoDownloadMaxSize() -> Int64? {
+        let maxSize = getAttachmentAutoDownloadMaxSize()
+        if maxSize == Store.autoDownloadAlways {
+            return nil
+        }
+        return maxSize
+    }
     
     private func getPreference(key: String) -> Preference? {
         let request = Preference.fetchRequest()
         request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [NSPredicate(format: "key = %@", key)])
         return try? context.fetch(request).first
+    }
+
+    private func fetchSubscription(baseUrl: String, topic: String) throws -> Subscription? {
+        let fetchRequest = Subscription.fetchRequest()
+        let baseUrlPredicate = NSPredicate(format: "baseUrl = %@", normalizeBaseUrl(baseUrl))
+        let topicPredicate = NSPredicate(format: "topic = %@", topic)
+        fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [baseUrlPredicate, topicPredicate])
+        return try context.fetch(fetchRequest).first
+    }
+
+    private func fetchUser(baseUrl: String) throws -> User? {
+        let request = User.fetchRequest()
+        request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [NSPredicate(format: "baseUrl = %@", normalizeBaseUrl(baseUrl))])
+        return try context.fetch(request).first
+    }
+
+    private func saveNotifications(_ messages: [Message], withSubscription subscription: Subscription, source: SaveSource) throws -> [Message] {
+        let ids = messages.map(\.id)
+        let existingRequest = Notification.fetchRequest()
+        existingRequest.predicate = NSPredicate(format: "id IN %@", ids)
+        let existingNotifications = try context.fetch(existingRequest)
+        let skippedIDs = Set(existingNotifications.compactMap(\.id)).union(try deletedIds(among: ids))
+        let newMessages = messages.filter { !skippedIDs.contains($0.id) }
+
+        if source == .poll {
+            movePollCursor(of: subscription, to: messages)
+            if let cursor = messages.last {
+                try forgetDeletedIds(of: subscription, passedBy: cursor.time)
+            }
+        }
+        guard !newMessages.isEmpty else {
+            try context.save()
+            return []
+        }
+
+        for message in newMessages {
+            let notification = Notification(context: context)
+            notification.id = message.id
+            notification.time = message.time
+            notification.message = message.message ?? ""
+            notification.title = message.title ?? ""
+            notification.priority = (message.priority != nil && message.priority != 0) ? message.priority! : 3
+            notification.tags = message.tags?.joined(separator: ",") ?? ""
+            notification.actions = Actions.shared.encode(message.actions)
+            notification.click = message.click ?? ""
+            notification.attachmentName = message.attachment?.name
+            notification.attachmentType = message.attachment?.type
+            notification.attachmentSize = message.attachment?.size ?? 0
+            notification.attachmentExpires = message.attachment?.expires ?? 0
+            notification.attachmentUrl = message.attachment?.url
+            if
+                let attachment = message.attachment,
+                let remoteUrl = URL(string: attachment.url),
+                let localFileUrl = AttachmentFileStore.existingLocalFileUrl(
+                    notificationID: message.id,
+                    remoteUrl: remoteUrl,
+                    attachment: attachment,
+                    mimeType: attachment.type
+                )
+            {
+                notification.attachmentLocalPath = localFileUrl.path
+                notification.attachmentProgress = AttachmentProgressState.done.persistedValue
+            } else {
+                notification.attachmentProgress = message.attachment == nil ? 0 : AttachmentProgressState.none.persistedValue
+            }
+            notification.subscription = subscription
+            subscription.addToNotifications(notification)
+            Log.d(Store.tag, "Storing notification with ID \(notification.id ?? "<unknown>")")
+        }
+        try context.save()
+        return newMessages
+    }
+
+    private func movePollCursor(of subscription: Subscription, to messages: [Message]) {
+        guard let last = messages.last else { return }
+        subscription.lastNotificationId = last.id
+    }
+
+    /// Only polls move the cursor, so the next poll would store a deleted message again (docs/dev/delivery.md)
+    private func rememberDeleted(_ notification: Notification, cursorTime: Int64?) {
+        guard let id = notification.id, let subscription = notification.subscription else { return }
+        if let cursorTime, notification.time < cursorTime - Store.deletedIdWindow {
+            return
+        }
+        let deleted = DeletedNotification(context: context)
+        deleted.id = id
+        deleted.time = notification.time
+        deleted.subscription = subscription
+    }
+
+    private func cursorTime(of subscription: Subscription?) -> Int64? {
+        guard let subscription, let cursor = subscription.lastNotificationId else { return nil }
+        let request = Notification.fetchRequest()
+        request.predicate = NSPredicate(format: "id = %@ AND subscription = %@", cursor, subscription)
+        return (try? context.fetch(request).first)?.time
+    }
+
+    private func forgetDeletedIds(of subscription: Subscription, passedBy cursorTime: Int64) throws {
+        let passed = DeletedNotification.fetchRequest()
+        passed.predicate = NSPredicate(format: "subscription = %@ AND time < %lld", subscription, cursorTime - Store.deletedIdWindow)
+        try context.fetch(passed).forEach(context.delete)
+    }
+
+    private func deletedIds(among ids: [String]) throws -> Set<String> {
+        let request = DeletedNotification.fetchRequest()
+        request.predicate = NSPredicate(format: "id IN %@", ids)
+        return Set(try context.fetch(request).compactMap(\.id))
+    }
+
+    private func deleteAttachmentLocalFile(for notification: Notification) {
+        if let localPath = notification.attachmentLocalPath, !localPath.isEmpty {
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: localPath))
+            notification.attachmentLocalPath = nil
+        }
     }
 }
 
@@ -275,23 +650,32 @@ extension Store {
     
     @discardableResult
     func makeSubscription(_ context: NSManagedObjectContext, _ topic: String, _ messages: [Message]) -> Subscription {
-        let notifications = messages.map { makeNotification(context, $0) }
+        let notifications = messages.map { message in
+            let notification = Notification(context: context)
+            notification.id = message.id
+            notification.time = message.time
+            notification.message = message.message
+            notification.title = message.title
+            notification.priority = message.priority ?? 3
+            notification.tags = message.tags?.joined(separator: ",") ?? ""
+            notification.attachmentName = message.attachment?.name
+            notification.attachmentType = message.attachment?.type
+            notification.attachmentSize = message.attachment?.size ?? 0
+            notification.attachmentExpires = message.attachment?.expires ?? 0
+            notification.attachmentUrl = message.attachment?.url
+            notification.attachmentProgress = message.attachment == nil ? 0 : AttachmentProgressState.none.persistedValue
+            return notification
+        }
         let subscription = Subscription(context: context)
         subscription.baseUrl = Config.appBaseUrl
         subscription.topic = topic
         subscription.notifications = NSSet(array: notifications)
         return subscription
     }
-    
-    @discardableResult
-    func makeNotification(_ context: NSManagedObjectContext, _ message: Message) -> Notification {
-        let notification = Notification(context: context)
-        notification.id = message.id
-        notification.time = message.time
-        notification.message = message.message
-        notification.title = message.title
-        notification.priority = message.priority ?? 3
-        notification.tags = message.tags?.joined(separator: ",") ?? ""
-        return notification
-    }
+}
+
+/// Where saved messages come from: pushes never move the poll cursor, polls do.
+private enum SaveSource {
+    case push
+    case poll
 }

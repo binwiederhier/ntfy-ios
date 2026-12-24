@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1" # Weekly, so the build cache isn't evicted after 7 days unused
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded PR runs are cancelled; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned so a new SwiftLint or Xcode release can't break CI without a code change.
+  SWIFTLINT_VERSION: 0.65.1
+  ACTIONLINT_VERSION: 1.7.12
+  XCODE_VERSION: "26.6"
+
+jobs:
+  lint:
+    # Linux runners queue far less than macOS ones. plutil is macOS-only, so the test job lints plists.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LINUX_SOURCEKIT_LIB_PATH: /usr/share/swift/usr/lib
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install linters
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" \
+            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/swiftlint_linux_amd64.zip"
+          unzip -q "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          command -v xmllint >/dev/null || sudo apt-get install -y --no-install-recommends libxml2-utils
+      - name: Lint
+        run: |
+          swiftlint version
+          scripts/lint.sh
+
+  test:
+    needs: lint
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      # Ad-hoc signing keeps entitlements (the app group the Store needs) on the
+      # simulator without requiring an Apple developer account.
+      SIGNING: CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+      DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=latest
+      # Indexing is for the editor; skipping it makes a cold build about 20% faster
+      BUILD_FLAGS: -project ntfy.xcodeproj -scheme ntfy -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages COMPILER_INDEX_STORE_ENABLE=NO
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app"
+          xcodebuild -version
+
+      - name: Lint property lists
+        run: git ls-files -z '*.plist' '*.entitlements' '*.pbxproj' | xargs -0 plutil -lint -s
+
+      - name: Write dummy GoogleService-Info.plist
+        run: scripts/dummy-firebase-plist.sh
+
+      # Package sources and their compiled output (Firebase is most of the build). Only main saves it: a PR's cache
+      # would only help that PR. The app's own targets rebuild every run.
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build
+          key: build-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-${{ hashFiles('ntfy.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: build-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-
+
+      - name: Build for testing
+        run: |
+          set -o pipefail
+          command -v xcbeautify >/dev/null || brew install xcbeautify
+          # $BUILD_FLAGS and $SIGNING are intentionally unquoted so they split into separate arguments.
+          # shellcheck disable=SC2086
+          xcodebuild build-for-testing $BUILD_FLAGS -destination "$DESTINATION" $SIGNING | xcbeautify --renderer github-actions
+
+      - name: Save build cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Test (app, NSE and unit tests)
+        run: |
+          # xcbeautify trims the raw xcodebuild log; the full log is in the uploaded TestResults.xcresult.
+          set -o pipefail
+          # shellcheck disable=SC2086
+          xcodebuild test-without-building $BUILD_FLAGS -destination "$DESTINATION" \
+            -resultBundlePath TestResults.xcresult $SIGNING | xcbeautify --renderer github-actions
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TestResults
+          path: TestResults.xcresult

@@ -6,6 +6,7 @@ This is the iOS app for [ntfy](https://github.com/binwiederhier/ntfy) ([ntfy.sh]
 - [Android App - Feature Parity](docs/FEATURE_PARITY.md)
 - [Getting Started - Development](docs/GETTING_STARTED.md)
 - [Technical Limitations](docs/TECHNICAL_LIMITATIONS.md)
+- [Delivery, polls and deleted messages](docs/dev/delivery.md)
 
 ## Contact me
 You can directly contact me **[on Discord](https://discord.gg/cT7ECsZj9w)** or [on Matrix](https://matrix.to/#/#ntfy:matrix.org) 

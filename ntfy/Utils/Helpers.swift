@@ -13,6 +13,10 @@ func topicAuthUrl(baseUrl: String, topic: String) -> String {
     return "\(normalizeBaseUrl(baseUrl))/\(topic)/auth"
 }
 
+func devicesUrl(baseUrl: String) -> String {
+    return "\(normalizeBaseUrl(baseUrl))/v1/devices"
+}
+
 func topicHash(baseUrl: String, topic: String) -> String {
     let data = Data(topicUrl(baseUrl: normalizeBaseUrl(baseUrl), topic: topic).utf8)
     let digest = SHA256.hash(data: data)
@@ -37,6 +41,12 @@ func shortUrl(url: String) -> String {
     return url
         .replacingOccurrences(of: "http://", with: "")
         .replacingOccurrences(of: "https://", with: "")
+}
+
+func formatBytes(_ bytes: Int64) -> String {
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .file
+    return formatter.string(fromByteCount: bytes)
 }
 
 func parseAllTags(_ tags: String?) -> [String] {
