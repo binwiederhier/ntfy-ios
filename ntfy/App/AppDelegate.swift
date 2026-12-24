@@ -297,11 +297,9 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
             selectedBaseUrl = topicUrl(baseUrl: baseUrl, topic: message.topic)
         }
         
-        // Execute user action or click action (if any). The notification identifier
-        // is forwarded so ActionExecutor can clear the delivered notification when
-        // the action has `clear: true` set.
+        // Execute user action or click action (if any)
         if let action = action {
-            ActionExecutor.execute(action, notificationId: response.notification.request.identifier)
+            ActionExecutor.execute(action, messageId: message.id)
         } else if let click = message.click, click != "", let url = URL(string: click) {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }

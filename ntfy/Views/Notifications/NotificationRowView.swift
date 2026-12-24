@@ -96,7 +96,7 @@ struct NotificationRowView: View {
                 HStack {
                     ForEach(notification.actionsList()) { action in
                         Button(action.label) {
-                            ActionExecutor.execute(action, notificationId: notification.id)
+                            ActionExecutor.execute(action, messageId: notification.id ?? "")
                         }
                         .buttonStyle(.borderedProminent)
                     }
