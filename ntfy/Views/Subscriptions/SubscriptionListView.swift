@@ -19,7 +19,7 @@ struct SubscriptionListView: View {
             if #available(iOS 15.0, *) {
                 subscriptionList
                     .refreshable {
-                        pollSubscriptions()
+                        await subscriptionManager.refresh(subscriptionsModel.subscriptions)
                     }
             } else {
                 subscriptionList
@@ -148,6 +148,7 @@ struct SubscriptionItemNavView: View {
 
 struct SubscriptionItemRowView: View {
     @ObservedObject var subscription: Subscription
+    @ObservedObject private var pollErrors = PollErrors.shared
     
     var body: some View {
         let totalNotificationCount = subscription.notificationCount()
@@ -169,8 +170,27 @@ struct SubscriptionItemRowView: View {
             Text("\(totalNotificationCount) notification\(totalNotificationCount != 1 ? "s" : "")")
                 .font(.subheadline)
                 .foregroundColor(.gray)
+            if let failure = pollErrors.failure(for: subscription) {
+                PollErrorLabel(failure: failure)
+            }
         }
         .padding(.all, 4)
+    }
+}
+
+/// Why the last refresh of a subscription failed and how long ago. Shown in its row and at the
+/// top of its topic, until a poll succeeds. The age is worked out each time the view is drawn.
+struct PollErrorLabel: View {
+    let failure: PollErrors.Failure
+
+    var body: some View {
+        // Redraws once a minute so the age stays current, including after the app returns to the
+        // foreground, without polling the server.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            Label(PollErrors.summary(of: failure, relativeTo: context.date), systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .foregroundColor(.red)
+        }
     }
 }
 
