@@ -292,14 +292,15 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         let baseUrl = userInfo["base_url"] as? String ?? Config.appBaseUrl
         let action = message.actions?.first { $0.id == response.actionIdentifier }
         
-        // Show current topic
-        if message.topic != "" {
+        // Show current topic, except for "http" actions, which don't open the app
+        if message.topic != "" && action?.action != "http" {
             selectedBaseUrl = topicUrl(baseUrl: baseUrl, topic: message.topic)
         }
         
         // Execute user action or click action (if any)
         if let action = action {
-            ActionExecutor.execute(action)
+            ActionExecutor.execute(action, completionHandler: completionHandler)
+            return
         } else if let click = message.click, click != "", let url = URL(string: click) {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
