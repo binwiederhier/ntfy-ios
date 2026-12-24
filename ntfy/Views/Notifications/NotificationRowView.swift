@@ -9,6 +9,13 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Added to the label of a tapped action, like in the Android app
+private enum ActionProgress: String {
+    case ongoing = " …"
+    case succeeded = " ✔️"
+    case failed = " ❌"
+}
+
 struct NotificationRowView: View {
     @EnvironmentObject private var store: Store
     @Environment(\.openURL) private var openURL
@@ -16,6 +23,7 @@ struct NotificationRowView: View {
     let onCopyMessage: () -> Void
     @StateObject private var attachmentController = NotificationAttachmentController()
     @State private var attachmentPresentation: AttachmentPresentation?
+    @State private var actionProgress: [String: ActionProgress] = [:] // By action ID
     
     var body: some View {
         notificationRow
@@ -95,10 +103,11 @@ struct NotificationRowView: View {
             if !notification.actionsList().isEmpty {
                 HStack {
                     ForEach(notification.actionsList()) { action in
-                        Button(action.label) {
-                            ActionExecutor.execute(action, messageId: notification.id ?? "")
+                        Button(action.label + (actionProgress[action.id]?.rawValue ?? "")) {
+                            execute(action)
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(actionProgress[action.id] == .ongoing)
                     }
                 }
                 .padding([.top], 5)
@@ -106,6 +115,19 @@ struct NotificationRowView: View {
         }
         .padding(.all, 4)
         .contentShape(Rectangle())
+    }
+    
+    /// Shows the progress of "http" actions in their button. The others open a URL, which the user sees anyway.
+    private func execute(_ action: Action) {
+        let showsProgress = action.action == "http"
+        if showsProgress {
+            actionProgress[action.id] = .ongoing
+        }
+        ActionExecutor.execute(action, messageId: notification.id ?? "", completion: { succeeded in
+            if showsProgress {
+                actionProgress[action.id] = succeeded ? .succeeded : .failed
+            }
+        })
     }
     
     private var messageText: some View {
