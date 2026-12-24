@@ -1,6 +1,13 @@
 import Foundation
 import UserNotifications
 
+/// Registering a category means reading the app's list of categories and writing it back, so this is done for one
+/// message at a time. Otherwise, messages that arrive together would drop each other's action buttons.
+private let actionCategoryQueue = DispatchQueue(label: "io.heckel.ntfy.action-categories")
+
+/// Above 100 categories, iOS ignores changes to the list (seen on iOS 27.3, not documented), so stay well below that
+private let maxActionCategories = 64
+
 extension UNMutableNotificationContent {
     func modify(message: Message, baseUrl: String) {
         // Body and title
@@ -28,7 +35,7 @@ extension UNMutableNotificationContent {
         
         // Add custom actions
         //
-        // We re-define the categories every time here, which is weird, but it works. When tapped, the action sets the
+        // We define a category for every message here, which is weird, but it works. When tapped, the action sets the
         // actionIdentifier in the application(didReceive) callback. This logic is handled in the AppDelegate. This approach
         // is described in a comment in https://stackoverflow.com/questions/30103867/changing-action-titles-in-interactive-notifications-at-run-time#comment122812568_30107065
         //
@@ -171,21 +178,37 @@ extension UNMutableNotificationContent {
             return
         }
 
-        let categoryIdentifier = "ntfyActions"
-        self.categoryIdentifier = categoryIdentifier
+        // iOS looks up the buttons by category when it shows them, so messages can't share one. The time makes the
+        // identifiers sort by age: only the newest categories are kept, see maxActionCategories.
+        let category = UNNotificationCategory(
+            identifier: "ntfyActions.\(message.time).\(message.id)", actions: actions, intentIdentifiers: []
+        )
+        categoryIdentifier = category.identifier
 
-        let center = UNUserNotificationCenter.current()
-        let category = UNNotificationCategory(identifier: categoryIdentifier, actions: actions, intentIdentifiers: [])
-        center.getNotificationCategories { existingCategories in
-            let preservedCategories = existingCategories.filter { $0.identifier != categoryIdentifier }
-            center.setNotificationCategories(Set(preservedCategories).union([category]))
+        actionCategoryQueue.async {
+            let center = UNUserNotificationCenter.current()
+            let registered = DispatchSemaphore(value: 0)
+            center.getNotificationCategories { existingCategories in
+                let newestCategories = existingCategories
+                    .filter { $0.identifier != category.identifier }
+                    .sorted { $0.identifier > $1.identifier }
+                    .prefix(maxActionCategories - 1)
+                center.setNotificationCategories(Set(newestCategories).union([category]))
+                // Setting has no completion handler, so read the list back to wait until iOS has handled it
+                center.getNotificationCategories { _ in registered.signal() }
+            }
+            // Rather show a message without buttons than not at all
+            _ = registered.wait(timeout: .now() + 5)
         }
     }
 
     private func completeAttachmentHandling(message: Message, didAttachImage: Bool, completionHandler: @escaping () -> Void) {
-        DispatchQueue.main.async {
-            self.appendAttachmentSummaryIfNeeded(message: message, didAttachImage: didAttachImage)
-            completionHandler()
+        // The message can be shown after this, so wait until its action buttons are registered
+        actionCategoryQueue.async {
+            DispatchQueue.main.async {
+                self.appendAttachmentSummaryIfNeeded(message: message, didAttachImage: didAttachImage)
+                completionHandler()
+            }
         }
     }
 

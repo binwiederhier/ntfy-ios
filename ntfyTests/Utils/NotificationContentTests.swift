@@ -84,12 +84,51 @@ struct NotificationContentTests {
         #expect(Message.from(userInfo: userInfo)?.id == "id1")
     }
 
-    @Test(arguments: [(0, ""), (1, "ntfyActions"), (5, "ntfyActions")])
+    @Test(arguments: [(0, ""), (1, "ntfyActions.1.id1"), (5, "ntfyActions.1.id1")])
     func actionsSetTheCategory(count: Int, category: String) {
         let actions = (0..<count).map { Action(id: "a\($0)", action: "view", label: "Open \($0)", url: "https://example.com") }
         let content = UNMutableNotificationContent()
         content.modify(message: Message(id: "id1", time: 1, event: "message", topic: "alerts", message: "Body", actions: actions), baseUrl: "https://ntfy.sh")
         #expect(content.categoryIdentifier == category)
+    }
+
+    /// Prepares the messages like the app and the NSE do, all at once, and returns the button titles iOS has for each
+    /// of them by the time the last one is ready to be shown. `nil` means that iOS doesn't know the category.
+    private func buttonTitles(_ messages: [Message]) async -> [[String]?] {
+        let center = UNUserNotificationCenter.current()
+        let previous = await center.notificationCategories()
+        center.setNotificationCategories([])
+        defer { center.setNotificationCategories(previous) }
+
+        let contents = messages.map { message in
+            let content = UNMutableNotificationContent()
+            content.modify(message: message, baseUrl: "https://ntfy.sh")
+            return content
+        }
+        for (content, message) in zip(contents, messages) {
+            await withCheckedContinuation { continuation in
+                content.attachImageIfNeeded(message: message, user: nil) { continuation.resume() }
+            }
+        }
+        let categories = await center.notificationCategories()
+        return contents.map { content in
+            categories.first { $0.identifier == content.categoryIdentifier }?.actions.map(\.title)
+        }
+    }
+
+    private func message(_ number: Int, buttons: [String]) -> Message {
+        let actions = buttons.map { Action(id: "id-\($0)", action: "view", label: $0, url: "https://example.com") }
+        return Message(id: "id\(number)", time: 1_700_000_000 + Int64(number), event: "message", topic: "alerts", message: "Body", actions: actions)
+    }
+
+    @Test func eachMessageKeepsItsOwnButtons() async {
+        let titles = await buttonTitles([message(1, buttons: ["A1", "A2"]), message(2, buttons: ["B1", "B2"])])
+        #expect(titles == [["A1", "A2"], ["B1", "B2"]])
+    }
+
+    @Test func oldestButtonsAreDroppedAboveTheLimit() async {
+        let titles = await buttonTitles((1...110).map { message($0, buttons: ["Open \($0)"]) })
+        #expect(titles == Array(repeating: nil, count: 46) + (47...110).map { ["Open \($0)"] })
     }
 
     private func attachmentBody(_ attachment: MessageAttachment?, body: String = "Body") async -> String {
