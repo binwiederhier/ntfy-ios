@@ -86,6 +86,15 @@ struct DeviceRegistrarTests {
         #expect(withId.contains("\"delivery\":\"device\""))
     }
 
+    @Test func requestCarriesReceivedCountsWhenGiven() throws {
+        var withCounts = request()
+        withCounts.received = DeviceReceivedCounts(topic: 3, device: 5)
+        let json = try #require(String(data: try JSONEncoder().encode(withCounts), encoding: .utf8))
+        #expect(json.contains("\"received\":{"))
+        #expect(json.contains("\"topic\":3"))
+        #expect(json.contains("\"device\":5"))
+    }
+
     @Test func responseDecodesContractFields() throws {
         let json = #"{"success": true, "id": "d_8fJ2", "requested_delivery": "device", "rejected": [{"topic": "x", "code": 40301}]}"#
         let resp = try JSONDecoder().decode(DeviceRegistrationResponse.self, from: Data(json.utf8))
@@ -123,6 +132,13 @@ struct DeviceRegistrarTests {
         #expect(base != DeviceRegistrar.fingerprint(request(fid: "fid2"), authorization: nil))
         #expect(base != DeviceRegistrar.fingerprint(request(delivery: .device), authorization: nil))
         #expect(base != DeviceRegistrar.fingerprint(request(), authorization: "Basic abc"))
+    }
+
+    /// Counts change with every message; on their own they must not make the app register again
+    @Test func fingerprintIgnoresReceivedCounts() {
+        var counted = request()
+        counted.received = DeviceReceivedCounts(topic: 9, device: 9)
+        #expect(DeviceRegistrar.fingerprint(request(), authorization: nil) == DeviceRegistrar.fingerprint(counted, authorization: nil))
     }
 
     @Test func planRegistersWhenNeverRegistered() {
@@ -524,6 +540,7 @@ struct DeviceRegistrarFlowTests {
     private let idStore = MemoryDeviceIdStore()
     private let scheduler = FakeScheduler()
     private let suite = "DeviceRegistrarFlowTests.\(UUID().uuidString)"
+    private let receivedCounter = ReceivedCounter(defaults: UserDefaults(suiteName: "DeviceRegistrarFlowTests.counts.\(UUID().uuidString)")!)
 
     private func registrar(state: DeviceState? = nil) throws -> DeviceRegistrar {
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -531,7 +548,8 @@ struct DeviceRegistrarFlowTests {
             DeviceStateStore(defaults: defaults, idStore: idStore).save(state)
         }
         return DeviceRegistrar(
-            store: store, defaults: defaults, idStore: idStore, client: client, fcm: fcm, scheduler: scheduler
+            store: store, defaults: defaults, idStore: idStore, client: client, fcm: fcm, scheduler: scheduler,
+            receivedCounter: receivedCounter
         )
     }
 
@@ -584,6 +602,22 @@ struct DeviceRegistrarFlowTests {
         #expect(fcm.subscribed.contains(DeviceRegistrar.pollTopic))
         #expect(registrar.usesFcmTopics)
         #expect(idStore.id == "d_x")
+    }
+
+    @Test func registrationCarriesTheReceivedCountsAndTracksTheDelivery() async throws {
+        subscribe()
+        let registrar = try registrar()
+        receivedCounter.record(.topic)
+        receivedCounter.record(.topic)
+        receivedCounter.record(.device)
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .device, rejected: [])) }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { !fcm.unsubscribed.isEmpty }
+        await settle()
+
+        #expect(client.registered.first?.received == DeviceReceivedCounts(topic: 2, device: 1))
+        #expect(receivedCounter.currentPath == .device, "The extension counts by the delivery the app is on")
     }
 
     @Test func triggersDuringARegistrationRunOnceAfterIt() async throws {

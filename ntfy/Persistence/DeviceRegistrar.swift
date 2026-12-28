@@ -249,6 +249,7 @@ final class DeviceRegistrar {
     private let client: DeviceRegistrationClient
     private let fcm: FcmTopicClient
     private let scheduler: RegistrarScheduler
+    private let receivedCounter: ReceivedCounter
 
     /// Set by AppDelegate: polls all subscriptions since their lastNotificationId and shows what's new
     var pollAllHandler: (() -> Void)?
@@ -268,7 +269,8 @@ final class DeviceRegistrar {
         idStore: DeviceIdStore = KeychainDeviceIdStore(),
         client: DeviceRegistrationClient = ApiService.shared,
         fcm: FcmTopicClient = FirebaseTopicClient(),
-        scheduler: RegistrarScheduler = MainQueueScheduler()
+        scheduler: RegistrarScheduler = MainQueueScheduler(),
+        receivedCounter: ReceivedCounter = .shared
     ) {
         self.store = store
         self.defaults = defaults
@@ -276,6 +278,7 @@ final class DeviceRegistrar {
         self.client = client
         self.fcm = fcm
         self.scheduler = scheduler
+        self.receivedCounter = receivedCounter
     }
 
     // MARK: Triggers
@@ -303,6 +306,7 @@ final class DeviceRegistrar {
     func fidReceived(_ fid: String) {
         DispatchQueue.main.async {
             self.fid = fid
+            self.receivedCounter.currentPath = self.stateStore.load().delivery
             self.syncFcmTopics()
             self.run(force: false)
         }
@@ -350,7 +354,10 @@ final class DeviceRegistrar {
         }
         let state = stateStore.load()
         let reported = report ?? state.delivery
-        let request = DeviceRegistrar.makeRequest(subscriptions: currentSubscriptions(), id: state.id, fid: fid, version: Config.version, delivery: reported)
+        let request = DeviceRegistrar.makeRequest(
+            subscriptions: currentSubscriptions(), id: state.id, fid: fid, version: Config.version, delivery: reported,
+            received: receivedCounter.sums()
+        )
         let user = store.getBasicUser(baseUrl: Config.appBaseUrl)
         let fingerprint = DeviceRegistrar.fingerprint(request, authorization: user?.toHeader())
         switch DeviceRegistrar.plan(request: request, state: state, fingerprint: fingerprint, now: Date(), force: force || report != nil) {
@@ -392,6 +399,7 @@ final class DeviceRegistrar {
         // The device id is a secret, so the outcome is not logged as a whole
         Log.d(tag, "Registration done: \(DeviceRegistrar.describe(outcome)), delivery \(newState.delivery.rawValue), actions \(actions)")
         stateStore.save(newState)
+        receivedCounter.currentPath = newState.delivery
         if actions.unsubscribeFcmTopics {
             unsubscribeFcmTopics()
         }
@@ -567,18 +575,20 @@ final class DeviceRegistrar {
 
 extension DeviceRegistrar {
     /// Full state, every time: the server replaces what it has. App server topics by name, others as hash.
-    static func makeRequest(subscriptions: [DeviceSubscription], id: String?, fid: String, version: String, delivery: FcmDelivery) -> DeviceRegistrationRequest {
+    static func makeRequest(subscriptions: [DeviceSubscription], id: String?, fid: String, version: String, delivery: FcmDelivery, received: DeviceReceivedCounts? = nil) -> DeviceRegistrationRequest {
         let topics = Set(subscriptions.map { firebaseTopic(baseUrl: $0.baseUrl, topic: $0.topic) })
             .sorted()
             .prefix(maxTopics)
             .map { DeviceTopic(topic: $0) }
-        return DeviceRegistrationRequest(id: id, fid: fid, platform: platform, version: version, delivery: delivery, topics: topics)
+        return DeviceRegistrationRequest(id: id, fid: fid, platform: platform, version: version, delivery: delivery, topics: topics, received: received)
     }
 
-    /// The id is left out: the first response assigns it, which must not count as a change.
+    /// The id is left out: the first response assigns it, which must not count as a change. So are the received
+    /// counts: they change with every message and must not trigger a registration on their own.
     static func fingerprint(_ request: DeviceRegistrationRequest, authorization: String?) -> String {
         var withoutId = request
         withoutId.id = nil
+        withoutId.received = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var data = (try? encoder.encode(withoutId)) ?? Data()
