@@ -32,8 +32,8 @@ struct DeviceRegistrarTests {
         return state
     }
 
-    private func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState = DeviceState(), reported: FcmDelivery? = nil, alwaysDevice: Bool = false) -> (DeviceState, SwitchActions) {
-        DeviceRegistrar.decide(outcome, state: state, reported: reported ?? state.delivery, alwaysDevice: alwaysDevice, fingerprint: "fp", now: now)
+    private func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState = DeviceState(), reported: FcmDelivery? = nil, setting: FirebaseDeliverySetting = .auto) -> (DeviceState, SwitchActions) {
+        DeviceRegistrar.decide(outcome, state: state, reported: reported ?? state.delivery, setting: setting, fingerprint: "fp", now: now)
     }
 
     // MARK: Request and response
@@ -311,21 +311,58 @@ struct DeviceRegistrarTests {
         #expect(state.id == nil)
     }
 
-    // MARK: Dev toggle
+    // MARK: Firebase delivery setting
 
-    @Test func alwaysDeviceSwitchesWhateverTheServerSays() {
-        let (_, step1) = decide(registered(wants: .topic), alwaysDevice: true)
+    @Test func deviceSettingSwitchesWhateverTheServerSays() {
+        let (_, step1) = decide(registered(wants: .topic), setting: .device)
         #expect(step1 == SwitchActions(report: .device))
-        let (state, step2) = decide(registered(wants: .topic), reported: .device, alwaysDevice: true)
+        let (state, step2) = decide(registered(wants: .topic), reported: .device, setting: .device)
         #expect(state.delivery == .device)
         #expect(step2 == SwitchActions(unsubscribeFcmTopics: true, pollAllLater: true))
-        let (_, stays) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), alwaysDevice: true)
+        let (_, stays) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), setting: .device)
         #expect(stays == SwitchActions())
     }
 
-    @Test func alwaysDeviceOffFollowsServerAgain() {
-        let (_, actions) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), alwaysDevice: false)
+    @Test func topicSettingStaysOnTopicsWhateverTheServerSays() {
+        let (state, actions) = decide(registered(wants: .device), setting: .topic)
+        #expect(state.delivery == .topic)
+        #expect(actions == SwitchActions())
+    }
+
+    @Test func topicSettingGoesBackToTopicsFromDevice() {
+        let (_, actions) = decide(registered(id: "d_x", wants: .device), state: onDevice(), setting: .topic)
         #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test func automaticSettingFollowsServerAgain() {
+        let (_, actions) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), setting: .auto)
+        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test(arguments: [(nil, FirebaseDeliverySetting.auto), ("auto", .auto), ("topic", .topic), ("device", .device), ("both", .auto), ("", .auto)] as [(String?, FirebaseDeliverySetting)])
+    func settingReadsTheStoredValueAndDefaultsToAutomatic(stored: String?, expected: FirebaseDeliverySetting) throws {
+        let (defaults, suite) = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if let stored {
+            defaults.set(stored, forKey: DeviceRegistrar.prefKeyFirebaseDelivery)
+        }
+        let registrar = DeviceRegistrar(store: Store(inMemory: true), defaults: defaults, idStore: MemoryDeviceIdStore())
+        #expect(registrar.deliverySetting == expected)
+    }
+
+    @Test(arguments: [(true, nil, "device"), (false, nil, nil), (true, "topic", "topic"), (false, "device", "device")] as [(Bool, String?, String?)])
+    func legacyToggleMigratesOnceAndIsDropped(legacy: Bool, stored: String?, expected: String?) throws {
+        let (defaults, suite) = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(legacy, forKey: "alwaysDeviceDelivery")
+        if let stored {
+            defaults.set(stored, forKey: DeviceRegistrar.prefKeyFirebaseDelivery)
+        }
+
+        DeviceRegistrar.migrateLegacySetting(defaults)
+
+        #expect(defaults.string(forKey: DeviceRegistrar.prefKeyFirebaseDelivery) == expected)
+        #expect(defaults.object(forKey: "alwaysDeviceDelivery") == nil)
     }
 
     // MARK: Delete
@@ -344,10 +381,11 @@ struct DeviceRegistrarTests {
         #expect(actions.retry)
     }
 
-    @Test(arguments: [("d_bo3uR8XMcaPRMpOz3VR2p96N", "d_bo3uR8…"), ("short", "short"), ("12345678", "12345678")])
-    func infoShortensIdsLikeTheServerLogs(value: String, expected: String) {
-        #expect(DeviceInfo.short(value) == expected)
-        #expect(DeviceInfo.short(nil) == nil)
+    /// `d_` and 6 more, the prefix the server logs; never the full id, which is a secret
+    @Test(arguments: [("d_bo3uR8XMcaPRMpOz3VR2p96N", "d_bo3uR8"), ("short", "short"), ("12345678", "12345678")])
+    func supportIdIsThePrefixTheServerLogs(value: String, expected: String) {
+        #expect(DeviceInfo(delivery: .topic, id: value, fid: nil).supportId == expected)
+        #expect(DeviceInfo(delivery: .topic, id: nil, fid: nil).supportId == nil)
     }
 
     // MARK: State persistence
