@@ -67,7 +67,7 @@ enum RegistrationPlan: Equatable {
 
 /// Side effects of a registration result. The app is on at least one path (FCM topics or device) at all times.
 struct SwitchActions: Equatable {
-    /// Register again right away, reporting this delivery (the first step of a switch to device)
+    /// Register again right away, reporting this delivery: the second step of a switch to device, only ever chained once
     var report: FcmDelivery?
     /// Back to topic: subscribe all FCM topics, then report `topic` only if every subscribe worked
     var subscribeFcmTopics = false
@@ -227,19 +227,20 @@ final class DeviceRegistrar {
     static let retryBaseDelay: TimeInterval = 30
     static let retryMaxDelay: TimeInterval = 3600
 
-    /// Registration failures that send a device on device delivery back to FCM topics, besides any permanent 4xx (see
-    /// isPermanent: e.g. 401, credentials no longer valid): too many new devices (42912), registry full (50702)
-    static let fallbackToTopicCodes: Set<Int> = [42912, 50702]
-    /// 4xx worth retrying as is; any other 4xx (e.g. 40070, too many topics) fails the same way every time
+    /// 4xx worth retrying as is; any other 4xx with an ntfy error code (e.g. 40070, too many topics) fails the same way every time
     static let retryableClientStatuses: Set<Int> = [408, 409, 429]
     /// Firebase holds back the completion of a topic call that fails with a URL error until the network changes
     static let fcmTopicTimeout: TimeInterval = 60
+    /// The server's limit per device; the registration carries the first ones (sorted)
+    static let maxTopics = 100
+    /// Rounds of re-reading the subscription list during one FCM topic pass, in case it keeps changing
+    static let maxTopicRounds = 10
 
     private static let platform = "ios"
     private static let debounceDelay: TimeInterval = 2
     private static let pollAllDelay: TimeInterval = 60
     private static let maxRetryExponent = 20
-    private static let refreshJitter = 0.1
+    private static let retryAfterJitter = 0.1
 
     private let tag = "DeviceRegistrar"
     private let store: Store
@@ -248,7 +249,6 @@ final class DeviceRegistrar {
     private let client: DeviceRegistrationClient
     private let fcm: FcmTopicClient
     private let scheduler: RegistrarScheduler
-    private let isAppActive: () -> Bool
 
     /// Set by AppDelegate: polls all subscriptions since their lastNotificationId and shows what's new
     var pollAllHandler: (() -> Void)?
@@ -260,7 +260,6 @@ final class DeviceRegistrar {
     private var rerunForce = false
     private var debounceItem: DispatchWorkItem?
     private var retryItem: DispatchWorkItem?
-    private var refreshItem: DispatchWorkItem?
     private var retryAttempt = 0
 
     init(
@@ -269,8 +268,7 @@ final class DeviceRegistrar {
         idStore: DeviceIdStore = KeychainDeviceIdStore(),
         client: DeviceRegistrationClient = ApiService.shared,
         fcm: FcmTopicClient = FirebaseTopicClient(),
-        scheduler: RegistrarScheduler = MainQueueScheduler(),
-        isAppActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active }
+        scheduler: RegistrarScheduler = MainQueueScheduler()
     ) {
         self.store = store
         self.defaults = defaults
@@ -278,7 +276,6 @@ final class DeviceRegistrar {
         self.client = client
         self.fcm = fcm
         self.scheduler = scheduler
-        self.isAppActive = isAppActive
     }
 
     // MARK: Triggers
@@ -330,19 +327,10 @@ final class DeviceRegistrar {
         }
     }
 
-    /// App became active: register if the last registration is older than refreshInterval (or the state changed),
-    /// and keep refreshing every ~3h while open.
+    /// App became active: register if the last registration is older than refreshInterval (or the state changed).
     func appBecameActive() {
         DispatchQueue.main.async {
             self.run(force: false)
-            self.scheduleRefresh()
-        }
-    }
-
-    func appWillResignActive() {
-        DispatchQueue.main.async {
-            self.refreshItem?.cancel()
-            self.refreshItem = nil
         }
     }
 
@@ -414,13 +402,18 @@ final class DeviceRegistrar {
         }
         if actions.retry {
             scheduleRetry(retryAfter: actions.retryAfter)
-        } else {
+        } else if actions.report == nil && !actions.subscribeFcmTopics {
+            // Only a finished switch resets the backoff: with a rate limit that lets the first step through and
+            // refuses the second, resetting after the first step would retry at the base delay forever
             retryAttempt = 0
             retryItem?.cancel()
             retryItem = nil
-            scheduleRefresh()
+        }
+        if let report = actions.report {
+            Log.d(tag, "Switching to \(report.rawValue) delivery: registering again, reporting \(report.rawValue)")
         }
         if actions.subscribeFcmTopics {
+            Log.d(tag, "Back to topic delivery: subscribing all FCM topics first")
             // Stays in flight until the subscribes are done, so nothing reports a delivery in between
             subscribeFcmTopics { succeeded in
                 let (state, reportTopic) = DeviceRegistrar.afterFcmSubscribe(succeeded: succeeded, state: self.stateStore.load())
@@ -464,19 +457,6 @@ final class DeviceRegistrar {
         scheduler.schedule(after: delay, item)
     }
 
-    /// Periodic refresh while the app is open, so server-side flips reach open apps too.
-    private func scheduleRefresh() {
-        guard isAppActive() else {
-            return
-        }
-        refreshItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.run(force: true)
-        }
-        refreshItem = item
-        scheduler.schedule(after: DeviceRegistrar.refreshDelay(random: Double.random(in: 0..<1)), item)
-    }
-
     // MARK: FCM topics
 
     /// On launch: re-subscribe all FCM topics while on them (as the app always did), or finish a failed unsubscribe.
@@ -509,11 +489,16 @@ final class DeviceRegistrar {
     }
 
     /// Runs the call for every FCM topic, then again for topics subscribed meanwhile (the list is read per round), so a
-    /// subscription added during a switch isn't left on the wrong path.
-    private func forEachFcmTopic(subscribe: Bool, handled: Set<String> = [], completion: @escaping (Bool) -> Void) {
+    /// subscription added during a switch isn't left on the wrong path. After maxTopicRounds it counts as failed.
+    private func forEachFcmTopic(subscribe: Bool, handled: Set<String> = [], round: Int = 0, completion: @escaping (Bool) -> Void) {
         let topics = Set(fcmTopics()).subtracting(handled)
         guard !topics.isEmpty else {
             completion(true)
+            return
+        }
+        guard round < DeviceRegistrar.maxTopicRounds else {
+            Log.w(tag, "Subscriptions kept changing during the Firebase \(subscribe ? "subscribe" : "unsubscribe") pass, giving up")
+            completion(false)
             return
         }
         fcmTopicRound(subscribe: subscribe, topics: topics.sorted()) { succeeded in
@@ -521,47 +506,43 @@ final class DeviceRegistrar {
                 completion(false)
                 return
             }
-            self.forEachFcmTopic(subscribe: subscribe, handled: handled.union(topics), completion: completion)
+            self.forEachFcmTopic(subscribe: subscribe, handled: handled.union(topics), round: round + 1, completion: completion)
         }
     }
 
-    /// One call per topic; the completion runs once on the main queue, with false if any call failed or didn't
-    /// finish within fcmTopicTimeout.
-    private func fcmTopicRound(subscribe: Bool, topics: [String], completion: @escaping (Bool) -> Void) {
-        let group = DispatchGroup()
-        let resultQueue = DispatchQueue(label: "io.heckel.ntfy.fcm-topic-result")
-        var anyFailed = false
-        var finished = false // Main queue only
+    /// One call at a time: Firebase works through them one by one anyway, and a burst of calls runs into the timeout.
+    /// The completion runs once on the main queue, with false if any call failed. A call that doesn't finish within
+    /// fcmTopicTimeout ends the round, since the network is probably down and the rest would hang as well.
+    private func fcmTopicRound(subscribe: Bool, topics: [String], index: Int = 0, anyFailed: Bool = false, completion: @escaping (Bool) -> Void) {
+        guard index < topics.count else {
+            completion(!anyFailed)
+            return
+        }
+        let topic = topics[index]
         let verb = subscribe ? "subscribe" : "unsubscribe"
+        var settled = false // Main queue only
         let timeout = DispatchWorkItem { [weak self] in
-            guard !finished else { return }
-            finished = true
+            guard !settled else { return }
+            settled = true
             Log.w(self?.tag ?? "", "Firebase \(verb) did not finish within \(Int(DeviceRegistrar.fcmTopicTimeout))s")
             completion(false)
         }
-        topics.forEach { topic in
-            group.enter()
-            let done: (Error?) -> Void = { error in
+        let done: (Error?) -> Void = { error in
+            DispatchQueue.main.async {
+                guard !settled else { return }
+                settled = true
+                timeout.cancel()
                 if let error {
                     Log.e(self.tag, "Firebase \(verb) failed for \(topic)", error)
-                    resultQueue.sync {
-                        anyFailed = true
-                    }
                 }
-                group.leave()
-            }
-            if subscribe {
-                fcm.subscribe(toTopic: topic, completion: done)
-            } else {
-                fcm.unsubscribe(fromTopic: topic, completion: done)
+                self.fcmTopicRound(subscribe: subscribe, topics: topics, index: index + 1, anyFailed: anyFailed || error != nil, completion: completion)
             }
         }
         scheduler.schedule(after: DeviceRegistrar.fcmTopicTimeout, timeout)
-        group.notify(queue: .main) {
-            guard !finished else { return }
-            finished = true
-            timeout.cancel()
-            completion(!resultQueue.sync { anyFailed })
+        if subscribe {
+            fcm.subscribe(toTopic: topic, completion: done)
+        } else {
+            fcm.unsubscribe(fromTopic: topic, completion: done)
         }
     }
 
@@ -589,6 +570,7 @@ extension DeviceRegistrar {
     static func makeRequest(subscriptions: [DeviceSubscription], id: String?, fid: String, version: String, delivery: FcmDelivery) -> DeviceRegistrationRequest {
         let topics = Set(subscriptions.map { firebaseTopic(baseUrl: $0.baseUrl, topic: $0.topic) })
             .sorted()
+            .prefix(maxTopics)
             .map { DeviceTopic(topic: $0) }
         return DeviceRegistrationRequest(id: id, fid: fid, platform: platform, version: version, delivery: delivery, topics: topics)
     }
@@ -643,8 +625,9 @@ extension DeviceRegistrar {
             case (.topic, .device):
                 actions.report = .device
             case (.topic, .topic) where reported == .device:
-                // The server changed its mind between the two steps; we never left the FCM topics
-                actions.report = .topic
+                // The server changed its mind between the two steps; we never left the FCM topics. The retry
+                // reports topic again after a delay, so a server that flips on every request can't loop us.
+                actions.retry = true
             case (.device, .topic):
                 actions.subscribeFcmTopics = true
             case (.device, .device):
@@ -654,31 +637,30 @@ extension DeviceRegistrar {
             }
         case .notFound:
             if state.delivery == .device {
-                actions.subscribeFcmTopics = true
+                // Could be a proxy's bare 404: an error never switches the delivery, so keep trying
+                actions.retry = true
             } else {
                 // Old server: stay on FCM topics, ask again after refreshInterval or when the state changes
                 next.lastRegisteredAt = now
                 next.fingerprint = fingerprint
             }
         case .failed(let error):
-            let permanent = isPermanent(error)
-            let fallsBack = permanent || error.code.map { fallbackToTopicCodes.contains($0) } == true
-            if state.delivery == .device && fallsBack {
-                actions.subscribeFcmTopics = true
-            } else if !permanent {
+            // An error never switches the delivery, in either direction: only a valid answer does
+            if !isPermanent(error) {
                 actions.retry = true
                 actions.retryAfter = error.retryAfter
             }
-            // A permanent failure on topic isn't retried: the next open or change registers again
+            // A permanent failure isn't retried: the next open or change registers again
         case .deleted:
             actions.retry = true
         }
         return (next, actions)
     }
 
-    /// A 4xx the same request gets again, so retrying it as is can't help
+    /// A 4xx with an ntfy error code is one the same request gets again, so retrying it as is can't help. A 4xx
+    /// without a code (a proxy or load balancer in between) may pass.
     static func isPermanent(_ error: DeviceRegistrationError) -> Bool {
-        guard let status = error.status else {
+        guard let status = error.status, error.code != nil else {
             return false
         }
         return (400..<500).contains(status) && !retryableClientStatuses.contains(status)
@@ -730,12 +712,7 @@ extension DeviceRegistrar {
         guard let retryAfter, retryAfter > 0 else {
             return backoff
         }
-        return max(backoff, retryAfter * (1 + random * refreshJitter))
-    }
-
-    /// refreshInterval +-10%, so open apps don't refresh in lockstep. `random` is in [0, 1).
-    static func refreshDelay(random: Double) -> TimeInterval {
-        refreshInterval * (1 - refreshJitter + 2 * refreshJitter * random)
+        return max(backoff, retryAfter * (1 + random * retryAfterJitter))
     }
 
     private static func describe(_ outcome: DeviceRegistrationOutcome) -> String {
