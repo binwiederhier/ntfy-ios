@@ -32,8 +32,8 @@ struct DeviceRegistrarTests {
         return state
     }
 
-    private func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState = DeviceState(), reported: FcmDelivery? = nil, alwaysDevice: Bool = false) -> (DeviceState, SwitchActions) {
-        DeviceRegistrar.decide(outcome, state: state, reported: reported ?? state.delivery, alwaysDevice: alwaysDevice, fingerprint: "fp", now: now)
+    private func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState = DeviceState(), reported: FcmDelivery? = nil, setting: FirebaseDeliverySetting = .auto) -> (DeviceState, SwitchActions) {
+        DeviceRegistrar.decide(outcome, state: state, reported: reported ?? state.delivery, setting: setting, fingerprint: "fp", now: now)
     }
 
     // MARK: Request and response
@@ -274,11 +274,13 @@ struct DeviceRegistrarTests {
         #expect(actions == SwitchActions(retry: retries))
     }
 
-    /// A bare 404 may come from a proxy, so it isn't taken as "the server forgot us"
-    @Test func notFoundOnDeviceRetriesWithoutSwitching() {
+    /// An error never switches the delivery: a 404 on device stays there and asks again later, as Android does
+    @Test func notFoundOnDeviceStaysAndWaits() {
         let (state, actions) = decide(.notFound, state: onDevice())
         #expect(state.delivery == .device)
-        #expect(actions == SwitchActions(retry: true))
+        #expect(state.lastRegisteredAt == now)
+        #expect(state.fingerprint == "fp")
+        #expect(actions == SwitchActions())
     }
 
     @Test func notFoundOnTopicStaysAndWaits() {
@@ -327,21 +329,43 @@ struct DeviceRegistrarTests {
         #expect(state.id == nil)
     }
 
-    // MARK: Dev toggle
+    // MARK: Firebase delivery setting
 
-    @Test func alwaysDeviceSwitchesWhateverTheServerSays() {
-        let (_, step1) = decide(registered(wants: .topic), alwaysDevice: true)
+    @Test func deviceSettingSwitchesWhateverTheServerSays() {
+        let (_, step1) = decide(registered(wants: .topic), setting: .device)
         #expect(step1 == SwitchActions(report: .device))
-        let (state, step2) = decide(registered(wants: .topic), reported: .device, alwaysDevice: true)
+        let (state, step2) = decide(registered(wants: .topic), reported: .device, setting: .device)
         #expect(state.delivery == .device)
         #expect(step2 == SwitchActions(unsubscribeFcmTopics: true, pollAllLater: true))
-        let (_, stays) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), alwaysDevice: true)
+        let (_, stays) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), setting: .device)
         #expect(stays == SwitchActions())
     }
 
-    @Test func alwaysDeviceOffFollowsServerAgain() {
-        let (_, actions) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), alwaysDevice: false)
+    @Test func topicSettingStaysOnTopicsWhateverTheServerSays() {
+        let (state, actions) = decide(registered(wants: .device), setting: .topic)
+        #expect(state.delivery == .topic)
+        #expect(actions == SwitchActions())
+    }
+
+    @Test func topicSettingGoesBackToTopicsFromDevice() {
+        let (_, actions) = decide(registered(id: "d_x", wants: .device), state: onDevice(), setting: .topic)
         #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test func automaticSettingFollowsServerAgain() {
+        let (_, actions) = decide(registered(id: "d_x", wants: .topic), state: onDevice(), setting: .auto)
+        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    }
+
+    @Test(arguments: [(nil, FirebaseDeliverySetting.auto), ("auto", .auto), ("topic", .topic), ("device", .device), ("both", .auto), ("", .auto)] as [(String?, FirebaseDeliverySetting)])
+    func settingReadsTheStoredValueAndDefaultsToAutomatic(stored: String?, expected: FirebaseDeliverySetting) throws {
+        let (defaults, suite) = try freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        if let stored {
+            defaults.set(stored, forKey: DeviceRegistrar.prefKeyFirebaseDelivery)
+        }
+        let registrar = DeviceRegistrar(store: Store(inMemory: true), defaults: defaults, idStore: MemoryDeviceIdStore())
+        #expect(registrar.deliverySetting == expected)
     }
 
     // MARK: Delete
@@ -360,10 +384,11 @@ struct DeviceRegistrarTests {
         #expect(actions.retry)
     }
 
-    @Test(arguments: [("d_bo3uR8XMcaPRMpOz3VR2p96N", "d_bo3uR8…"), ("short", "short"), ("12345678", "12345678")])
-    func infoShortensIdsLikeTheServerLogs(value: String, expected: String) {
-        #expect(DeviceInfo.short(value) == expected)
-        #expect(DeviceInfo.short(nil) == nil)
+    /// `d_` and 6 more, the prefix the server logs; never the full id, which is a secret
+    @Test(arguments: [("d_bo3uR8XMcaPRMpOz3VR2p96N", "d_bo3uR8"), ("short", "short"), ("12345678", "12345678")])
+    func supportIdIsThePrefixTheServerLogs(value: String, expected: String) {
+        #expect(DeviceInfo(delivery: .topic, id: value, fid: nil).supportId == expected)
+        #expect(DeviceInfo(delivery: .topic, id: nil, fid: nil).supportId == nil)
     }
 
     // MARK: State persistence
@@ -667,8 +692,8 @@ struct DeviceRegistrarFlowTests {
         #expect(registrar.usesFcmTopics)
     }
 
-    /// An error never switches: a bare 404 (a proxy, a rolled-back server) is retried while the app stays on device
-    @Test func notFoundOnDeviceRetriesAndStaysOnDevice() async throws {
+    /// A 404 on device delivery doesn't switch to topics and isn't retried until the next open, change or refresh
+    @Test func notFoundOnDeviceStaysOnDeviceWithoutRetrying() async throws {
         subscribe()
         let registrar = try registrar(state: onDevice())
         client.reply = { _ in .notFound }
@@ -677,9 +702,9 @@ struct DeviceRegistrarFlowTests {
         await waitUntil { client.registered.count == 1 }
         await settle()
 
+        #expect(client.registered.count == 1)
         #expect(fcm.subscribed.isEmpty)
         #expect(!registrar.usesFcmTopics)
-        #expect(scheduler.pending.contains { $0.delay >= 15 && $0.delay <= 45 })
     }
 
     @Test func notFoundOnTopicDoesNotRetry() async throws {

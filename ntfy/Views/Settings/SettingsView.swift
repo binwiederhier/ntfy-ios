@@ -6,8 +6,20 @@ struct SettingsView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var delegate: AppDelegate
     @State private var userDialog: UserDialog?
-    @AppStorage(DeviceRegistrar.prefKeyAlwaysDeviceDelivery) private var alwaysDeviceDelivery = false
+    @AppStorage(DeviceRegistrar.prefKeyFirebaseDelivery) private var firebaseDelivery = FirebaseDeliverySetting.auto.rawValue
     
+    private var firebaseDeliveryFooter: String {
+        switch FirebaseDeliverySetting(rawValue: firebaseDelivery) ?? .auto {
+        case .auto:
+            return "Let the server choose how Firebase delivers notifications to this device. "
+                + "Long-press the support ID to copy it when you ask for help."
+        case .topic:
+            return "Receive notifications through Firebase topics, whatever the server says. Try this if notifications are missing."
+        case .device:
+            return "Receive notifications sent to this device directly instead of through Firebase topics, whatever the server says."
+        }
+    }
+
     var body: some View {
         NavigationView {
             Form {
@@ -35,23 +47,18 @@ struct SettingsView: View {
                 ) {
                     UserTableView(dialog: $userDialog)
                 }
-                // Forces device delivery even where the server wants topics. A server without /v1/devices (old or rolled
-                // back) answers 404 or 400 (40010); the app then stays on, or goes back to, FCM topics.
                 Section(
-                    header: Text("Experimental"),
-                    footer: Text("Receive notifications sent to this device directly instead of through Firebase topics, "
-                        + "whatever the server says. For testing only.")
+                    header: Text("Firebase delivery"),
+                    footer: Text(firebaseDeliveryFooter)
                 ) {
-                    Toggle("Always use device delivery", isOn: $alwaysDeviceDelivery)
-                        .onChange(of: alwaysDeviceDelivery) { _ in
-                            DeviceRegistrar.shared.settingsChanged()
-                        }
-                }
-                Section(
-                    header: Text("Delivery"),
-                    footer: Text("For troubleshooting. Long-press the device ID to copy it. Don't share it publicly: anyone with it "
-                        + "can change how this device gets notifications.")
-                ) {
+                    Picker("Firebase delivery", selection: $firebaseDelivery) {
+                        Text("Automatic (recommended)").tag(FirebaseDeliverySetting.auto.rawValue)
+                        Text("Firebase topics").tag(FirebaseDeliverySetting.topic.rawValue)
+                        Text("Directly to this device").tag(FirebaseDeliverySetting.device.rawValue)
+                    }
+                    .onChange(of: firebaseDelivery) { _ in
+                        DeviceRegistrar.shared.settingsChanged()
+                    }
                     DeviceDeliveryInfoView()
                 }
                 Section(header: Text("About")) {
@@ -82,14 +89,14 @@ struct SettingsView: View {
     }
 }
 
-/// Delivery, the device id shortened like the server logs it (the full one can be copied), and whether there is an FID
+/// Delivery, the support id (the start of the device id, as the server logs it), and whether there is an FID
 struct DeviceDeliveryInfoView: View {
     @State private var info: DeviceInfo?
 
     var body: some View {
         Group {
             row("Delivery", value: info.map { $0.delivery == .device ? "Device" : "Firebase topics" })
-            idRow("Device ID", value: info?.id, missing: "Not registered")
+            supportIdRow(info?.supportId)
             row("Firebase", value: info.map { $0.fid == nil ? "Not received yet" : "Ready" }) // The FID is never shown: it leads to the device ID
         }
         .onAppear {
@@ -106,9 +113,8 @@ struct DeviceDeliveryInfoView: View {
         }
     }
 
-    private func idRow(_ label: String, value: String?, missing: String) -> some View {
-        row(label, value: DeviceInfo.short(value) ?? missing)
-            .font(value == nil ? .body : .system(.body, design: .monospaced))
+    private func supportIdRow(_ value: String?) -> some View {
+        row("Support ID", value: value ?? "Not registered")
             .contextMenu {
                 if let value {
                     Button {

@@ -53,9 +53,28 @@ struct DeviceInfo: Equatable {
     let id: String?
     let fid: String?
 
-    /// The first 8 characters, as the server logs ids; the full id is enough to change the registration
-    static func short(_ value: String?) -> String? {
-        value.map { $0.count > 8 ? "\($0.prefix(8))…" : $0 }
+    /// The first 8 characters of the device id (`d_` and 6 more), as the server logs it: enough to find the device in
+    /// the logs, not to change its registration. The full id is a secret.
+    var supportId: String? {
+        id.map { String($0.prefix(8)) }
+    }
+}
+
+/// The "Firebase delivery" setting, stored as on Android: `auto` follows the server, the others override it.
+enum FirebaseDeliverySetting: String, CaseIterable {
+    case auto
+    case topic
+    case device
+
+    func wanted(serverRequested: FcmDelivery) -> FcmDelivery {
+        switch self {
+        case .auto:
+            return serverRequested
+        case .topic:
+            return .topic
+        case .device:
+            return .device
+        }
     }
 }
 
@@ -222,7 +241,7 @@ final class DeviceRegistrar {
     static let shared = DeviceRegistrar(store: Store.shared)
 
     static let pollTopic = "~poll" // See ntfy server if ever changed
-    static let prefKeyAlwaysDeviceDelivery = "alwaysDeviceDelivery"
+    static let prefKeyFirebaseDelivery = "firebaseDelivery"
     static let refreshInterval: TimeInterval = 3 * 3600
     static let retryBaseDelay: TimeInterval = 30
     static let retryMaxDelay: TimeInterval = 3600
@@ -295,9 +314,9 @@ final class DeviceRegistrar {
         return DeviceInfo(delivery: state.delivery, id: state.id, fid: fid)
     }
 
-    /// Experimental setting: switch to device delivery whatever the server says
-    var alwaysDeviceDelivery: Bool {
-        defaults.bool(forKey: DeviceRegistrar.prefKeyAlwaysDeviceDelivery)
+    /// Settings > Firebase delivery. An unknown value reads as automatic.
+    var deliverySetting: FirebaseDeliverySetting {
+        defaults.string(forKey: DeviceRegistrar.prefKeyFirebaseDelivery).flatMap(FirebaseDeliverySetting.init(rawValue:)) ?? .auto
     }
 
     /// Called from didReceiveRegistration, which Firebase calls on every launch and when the FID changes. FCM
@@ -324,7 +343,7 @@ final class DeviceRegistrar {
         }
     }
 
-    /// The "always device" setting changed: apply it (or the server's value again) right away.
+    /// The "Firebase delivery" setting changed: apply it right away.
     func settingsChanged() {
         DispatchQueue.main.async {
             self.run(force: true)
@@ -377,7 +396,7 @@ final class DeviceRegistrar {
                         outcome,
                         state: self.stateStore.load(),
                         reported: reported,
-                        alwaysDevice: self.alwaysDeviceDelivery,
+                        setting: self.deliverySetting,
                         fingerprint: fingerprint,
                         now: Date()
                     )
@@ -612,9 +631,9 @@ extension DeviceRegistrar {
         return now.timeIntervalSince(lastRegisteredAt) >= refreshInterval ? .register : .skip
     }
 
-    /// The switching rules ("Switching" in ntfy#2251). `reported` is the delivery the request carried, `alwaysDevice`
-    /// the experimental setting that overrides the server's value.
-    static func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState, reported: FcmDelivery, alwaysDevice: Bool, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
+    /// The switching rules ("Switching" in ntfy#2251). `reported` is the delivery the request carried, `setting`
+    /// the user's Firebase delivery choice, which overrides the server's value unless it is automatic.
+    static func decide(_ outcome: DeviceRegistrationOutcome, state: DeviceState, reported: FcmDelivery, setting: FirebaseDeliverySetting, fingerprint: String, now: Date) -> (DeviceState, SwitchActions) {
         var next = state
         var actions = SwitchActions()
         switch outcome {
@@ -624,7 +643,7 @@ extension DeviceRegistrar {
             }
             next.lastRegisteredAt = now
             next.fingerprint = fingerprint
-            let wanted: FcmDelivery = alwaysDevice ? .device : response.requestedDelivery
+            let wanted = setting.wanted(serverRequested: response.requestedDelivery)
             switch (state.delivery, wanted) {
             case (.topic, .device) where reported == .device:
                 // The server knows we're on device delivery now; only then leave the FCM topics
@@ -646,14 +665,10 @@ extension DeviceRegistrar {
                 break
             }
         case .notFound:
-            if state.delivery == .device {
-                // Could be a proxy's bare 404: an error never switches the delivery, so keep trying
-                actions.retry = true
-            } else {
-                // Old server: stay on FCM topics, ask again after refreshInterval or when the state changes
-                next.lastRegisteredAt = now
-                next.fingerprint = fingerprint
-            }
+            // No device registry (an old server, or one without device delivery): an error never switches the
+            // delivery, so stay and ask again after refreshInterval or when the state changes
+            next.lastRegisteredAt = now
+            next.fingerprint = fingerprint
         case .failed(let error):
             // An error never switches the delivery, in either direction: only a valid answer does
             if !isPermanent(error) {
