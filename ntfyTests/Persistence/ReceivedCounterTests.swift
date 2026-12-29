@@ -26,9 +26,9 @@ struct ReceivedCounterTests {
         #expect(counter.sums(now: t0) == DeviceReceivedCounts())
     }
 
-    /// Hourly buckets: an arrival counts for 24 hours, then drops out
-    @Test(arguments: [(23, 1), (24, 0), (30, 0)])
-    func arrivalsDropOutAfterTwentyFourHours(hoursLater: Int, expectedTopic: Int) throws {
+    /// Hourly buckets: an arrival counts for 72 hours, then drops out
+    @Test(arguments: [(71, 1), (72, 0), (80, 0)])
+    func arrivalsDropOutAfterSeventyTwoHours(hoursLater: Int, expectedTopic: Int) throws {
         let (counter, cleanup) = try counter()
         defer { cleanup() }
         counter.record(.topic, at: t0)
@@ -40,7 +40,7 @@ struct ReceivedCounterTests {
         let (counter, cleanup) = try counter()
         defer { cleanup() }
         counter.record(.device, at: t0)
-        let later = t0.addingTimeInterval(25 * 3600)
+        let later = t0.addingTimeInterval(73 * 3600)
         counter.record(.topic, at: later)
         #expect(counter.sums(now: later) == DeviceReceivedCounts(topic: 1, device: 0))
     }

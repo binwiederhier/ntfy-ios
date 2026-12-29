@@ -1,18 +1,18 @@
 import Foundation
 
-/// FCM messages that arrived in the last 24 hours, by the path Firebase used. Sent with the device registration so the
+/// FCM messages that arrived in the last 72 hours, by the path Firebase used. Sent with the device registration so the
 /// server can see whether device delivery works (ntfy#2394). Temporary: the server drops the columns after a release.
 struct DeviceReceivedCounts: Codable, Equatable {
     var topic = 0
     var device = 0
 }
 
-/// One count per hour for 24 hours, kept in the shared defaults: the notification extension counts the alert pushes,
+/// One count per hour for 72 hours, kept in the shared defaults: the notification extension counts the alert pushes,
 /// the app the silent ones. The two processes can overwrite each other's update, so the counts are approximate.
 final class ReceivedCounter {
     static let shared = ReceivedCounter(defaults: UserDefaults(suiteName: Store.appGroup) ?? .standard)
 
-    static let windowHours = 24
+    static let windowHours = 72
     private static let countsKey = "receivedCounts"
     private static let pathKey = "receivedPath"
 
@@ -68,7 +68,7 @@ final class ReceivedCounter {
         Int(date.timeIntervalSince1970 / 3600)
     }
 
-    /// The buckets of the 24 hours up to and including `hour`
+    /// The buckets of the 72 hours up to and including `hour`
     private func load(keeping hour: Int) -> [String: DeviceReceivedCounts] {
         guard let data = defaults.data(forKey: ReceivedCounter.countsKey),
               let buckets = try? JSONDecoder().decode([String: DeviceReceivedCounts].self, from: data) else {
