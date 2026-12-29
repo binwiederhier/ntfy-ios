@@ -142,6 +142,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, ObservableObject {
     /// See https://developer.apple.com/documentation/usernotifications/setting_up_a_remote_notification_server/pushing_background_updates_to_your_app
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable : Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         Log.d(tag, "Background notification received", userInfo)
+        ReceivedCounter.shared.recordArrival()
         
         // Exit out early if this message is not expected
         let topic = userInfo["topic"] as? String ?? ""

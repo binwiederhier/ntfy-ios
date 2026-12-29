@@ -289,6 +289,8 @@ struct DeviceRegistrationRequest: Encodable, Equatable {
     /// What the app does now; the server sends to the FID only once this says `device`
     let delivery: FcmDelivery
     let topics: [DeviceTopic]
+    /// FCM messages received in the last 72 hours by path (ntfy#2394); servers that don't know it ignore it
+    var received: DeviceReceivedCounts?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -297,6 +299,7 @@ struct DeviceRegistrationRequest: Encodable, Equatable {
         case version
         case delivery
         case topics
+        case received
     }
 }
 
