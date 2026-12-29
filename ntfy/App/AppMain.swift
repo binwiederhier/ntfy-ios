@@ -36,9 +36,6 @@ struct AppMain: App {
                     }
                     DeviceRegistrar.shared.appBecameActive()
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-                    DeviceRegistrar.shared.appWillResignActive()
-                }
         }
     }
 }

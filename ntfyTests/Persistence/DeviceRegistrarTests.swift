@@ -62,6 +62,14 @@ struct DeviceRegistrarTests {
         #expect(req.topics.map(\.topic) == ["a", "b"])
     }
 
+    /// The server takes at most 100 topics per device; more would fail the registration for good (40070)
+    @Test func requestCarriesAtMostTheFirstHundredTopicsSorted() {
+        let subscriptions = (0..<120).map { DeviceSubscription(baseUrl: Config.appBaseUrl, topic: "t\(String(format: "%03d", $0))") }
+        let req = DeviceRegistrar.makeRequest(subscriptions: subscriptions.reversed(), id: nil, fid: "fid1", version: "1.10.0", delivery: .topic)
+        #expect(req.topics.count == DeviceRegistrar.maxTopics)
+        #expect(req.topics.map(\.topic) == (0..<100).map { "t\(String(format: "%03d", $0))" })
+    }
+
     @Test func requestEncodesContractFieldsAndOmitsMissingId() throws {
         let json = try #require(String(data: try JSONEncoder().encode(request()), encoding: .utf8))
         #expect(!json.contains("\"id\""))
@@ -208,10 +216,11 @@ struct DeviceRegistrarTests {
         #expect(actions == SwitchActions(retry: true))
     }
 
-    @Test func deviceReportAnsweredWithTopicReportsTopicAgain() {
+    /// A server that flips its answer between the two steps gets a delayed retry, not an immediate third request
+    @Test func deviceReportAnsweredWithTopicBacksOffAndReportsTopicWithTheRetry() {
         let (state, actions) = decide(registered(wants: .topic), reported: .device)
         #expect(state.delivery == .topic)
-        #expect(actions == SwitchActions(report: .topic))
+        #expect(actions == SwitchActions(retry: true))
     }
 
     // MARK: Switch back to topic
@@ -241,18 +250,21 @@ struct DeviceRegistrarTests {
 
     // MARK: Failures
 
-    @Test(arguments: [404, 401])
-    func failureStatusOnDeviceGoesBackToTopic(status: Int) {
-        let outcome = status == 404 ? DeviceRegistrationOutcome.notFound : failed(status: status)
-        let (state, actions) = decide(outcome, state: onDevice())
+    /// An error never switches the delivery, in either direction; only a valid answer does
+    @Test(arguments: [(401, 40101, false), (400, 40070, false), (403, 40301, false), (429, 42912, true), (507, 50702, true), (503, nil, true), (403, nil, true), (404, nil, true)] as [(Int, Int?, Bool)])
+    func errorOnDeviceNeverSwitches(status: Int, code: Int?, retries: Bool) {
+        let (state, actions) = decide(failed(status: status, code: code), state: onDevice())
         #expect(state.delivery == .device)
-        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+        #expect(actions == SwitchActions(retry: retries))
     }
 
-    @Test(arguments: [(429, 42912), (507, 50702)])
-    func failureCodeOnDeviceGoesBackToTopic(status: Int, code: Int) {
-        let (_, actions) = decide(failed(status: status, code: code), state: onDevice())
-        #expect(actions == SwitchActions(subscribeFcmTopics: true))
+    /// An error never switches the delivery: a 404 on device stays there and asks again later, as Android does
+    @Test func notFoundOnDeviceStaysAndWaits() {
+        let (state, actions) = decide(.notFound, state: onDevice())
+        #expect(state.delivery == .device)
+        #expect(state.lastRegisteredAt == now)
+        #expect(state.fingerprint == "fp")
+        #expect(actions == SwitchActions())
     }
 
     @Test func notFoundOnTopicStaysAndWaits() {
@@ -280,13 +292,6 @@ struct DeviceRegistrarTests {
         let (state, actions) = decide(failed(status: 429, code: 42912, retryAfter: 60))
         #expect(state.delivery == .topic)
         #expect(actions == SwitchActions(retry: true, retryAfter: 60))
-    }
-
-    /// The same request gets the same 4xx (e.g. 40070, more than 100 topics), so on device it goes back to topics
-    @Test(arguments: [(400, 40070), (403, 40301), (400, 40072)])
-    func permanentClientErrorOnDeviceGoesBackToTopic(status: Int, code: Int) {
-        let (_, actions) = decide(failed(status: status, code: code), state: onDevice())
-        #expect(actions == SwitchActions(subscribeFcmTopics: true))
     }
 
     @Test(arguments: [(400, 40070), (401, 40101)])
@@ -434,12 +439,6 @@ struct DeviceRegistrarTests {
         #expect(DeviceRegistrar.retryDelay(attempt: 10, random: 0, retryAfter: 1) == DeviceRegistrar.retryDelay(attempt: 10, random: 0))
     }
 
-    @Test func refreshDelayIsJitteredAroundThreeHours() {
-        #expect(DeviceRegistrar.refreshDelay(random: 0) == 3 * 3600 * 0.9)
-        #expect(DeviceRegistrar.refreshDelay(random: 0.5) == 3 * 3600)
-        #expect(DeviceRegistrar.refreshDelay(random: 0.999) < 3 * 3600 * 1.1)
-    }
-
     private func freshDefaults() throws -> (UserDefaults, String) {
         let suite = "DeviceRegistrarTests.\(UUID().uuidString)"
         return (try #require(UserDefaults(suiteName: suite)), suite)
@@ -526,7 +525,6 @@ struct DeviceRegistrarFlowTests {
     private let fcm = FakeTopicClient()
     private let idStore = MemoryDeviceIdStore()
     private let scheduler = FakeScheduler()
-    private let appState = FakeAppState()
     private let suite = "DeviceRegistrarFlowTests.\(UUID().uuidString)"
 
     private func registrar(state: DeviceState? = nil) throws -> DeviceRegistrar {
@@ -534,10 +532,8 @@ struct DeviceRegistrarFlowTests {
         if let state {
             DeviceStateStore(defaults: defaults, idStore: idStore).save(state)
         }
-        let appState = self.appState
         return DeviceRegistrar(
-            store: store, defaults: defaults, idStore: idStore, client: client, fcm: fcm,
-            scheduler: scheduler, isAppActive: { appState.isActive }
+            store: store, defaults: defaults, idStore: idStore, client: client, fcm: fcm, scheduler: scheduler
         )
     }
 
@@ -624,14 +620,11 @@ struct DeviceRegistrarFlowTests {
         #expect(!registrar.usesFcmTopics)
     }
 
-    /// Old or rolled-back server: back to FCM topics, then report topic
-    @Test func notFoundOnDeviceGoesBackToTopics() async throws {
+    /// The server wants topic again: back to FCM topics first, then report topic
+    @Test func serverAnsweringTopicSwitchesBackToTopics() async throws {
         subscribe()
-        var state = DeviceState()
-        state.id = "d_x"
-        state.delivery = .device
-        let registrar = try registrar(state: state)
-        client.reply = { _ in .notFound }
+        let registrar = try registrar(state: onDevice())
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
 
         registrar.fidReceived("fid1")
         await waitUntil { client.registered.count == 2 }
@@ -640,6 +633,21 @@ struct DeviceRegistrarFlowTests {
         #expect(!fcm.subscribed.isEmpty)
         #expect(client.registered.map(\.delivery) == [.device, .topic])
         #expect(registrar.usesFcmTopics)
+    }
+
+    /// A 404 on device delivery doesn't switch to topics and isn't retried until the next open, change or refresh
+    @Test func notFoundOnDeviceStaysOnDeviceWithoutRetrying() async throws {
+        subscribe()
+        let registrar = try registrar(state: onDevice())
+        client.reply = { _ in .notFound }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { client.registered.count == 1 }
+        await settle()
+
+        #expect(client.registered.count == 1)
+        #expect(fcm.subscribed.isEmpty)
+        #expect(!registrar.usesFcmTopics)
     }
 
     @Test func notFoundOnTopicDoesNotRetry() async throws {
@@ -688,37 +696,68 @@ struct DeviceRegistrarFlowTests {
         retry.item.perform()
         await waitUntil { client.registered.count == 2 }
         await settle()
-        #expect(scheduler.pending.allSatisfy { $0.delay > 3600 }, "Only the 3h refresh is left")
+        #expect(scheduler.pending.allSatisfy { $0.delay <= 3600 }, "No refresh timer is left")
     }
 
-    @Test func refreshRunsEveryThreeHoursWhileActiveOnly() async throws {
+    @Test func noRefreshTimerIsScheduledAfterARegistration() async throws {
         subscribe()
         client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
         let registrar = try registrar()
         registrar.fidReceived("fid1")
         await waitUntil { client.registered.count == 1 }
+        registrar.appBecameActive()
         await settle()
-        let refresh = try #require(scheduler.pending.first { $0.delay > 3600 })
-        refresh.item.perform()
+
+        #expect(scheduler.pending.allSatisfy { $0.delay <= 3600 })
+        #expect(client.registered.count == 1, "Opening the app within 3h of the last registration does nothing")
+    }
+
+    /// A server that answers `device` to the first request and `topic` to the report must not make the app loop
+    @Test func flippingServerGetsOneDelayedRetryNotALoop() async throws {
+        subscribe()
+        let registrar = try registrar()
+        client.reply = { request in
+            .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: request.delivery == .device ? .topic : .device, rejected: []))
+        }
+
+        registrar.fidReceived("fid1")
         await waitUntil { client.registered.count == 2 }
         await settle()
-        #expect(client.registered.count == 2, "Refresh forces a registration even when nothing changed")
+        #expect(client.registered.map(\.delivery) == [.topic, .device])
+        let retry = try #require(scheduler.pending.last { $0.delay >= 15 })
 
-        registrar.appWillResignActive()
-        await settle()
-        #expect(scheduler.pending.allSatisfy { $0.delay <= 3600 }, "No refresh in the background")
+        retry.item.perform()
+        await waitUntil { client.registered.count >= 3 }
+        #expect(client.registered[2].delivery == .topic, "The retry corrects what the server was told")
+        #expect(registrar.usesFcmTopics, "Never left the FCM topics")
+    }
 
-        appState.isActive = false
-        registrar.settingsChanged()
-        await waitUntil { client.registered.count == 3 }
-        await settle()
-        #expect(scheduler.pending.allSatisfy { $0.delay <= 3600 })
+    /// The first step getting through must not reset the backoff of a second step that keeps being refused
+    @Test func refusedSecondStepKeepsBackingOffExponentially() async throws {
+        subscribe()
+        let registrar = try registrar()
+        client.reply = { request in
+            request.delivery == .device
+                ? .failed(DeviceRegistrationError(status: 429, code: 42901, reason: "slow down"))
+                : .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .device, rejected: []))
+        }
+        registrar.fidReceived("fid1")
+        var delays: [TimeInterval] = []
+        for round in 1...3 {
+            await waitUntil { client.registered.count == round * 2 }
+            await settle()
+            let retry = try #require(scheduler.pending.last { $0.delay >= 15 })
+            delays.append(retry.delay)
+            retry.item.perform()
+        }
+        // Attempt 0, 1, 2 wait 30s, 60s, 120s with +-50% jitter; a reset after every first step would keep them at 30s
+        #expect(delays[2] >= 60, "Third retry was \(delays[2])s")
     }
 
     @Test func failedSubscribeOnTheWayBackStaysOnDevice() async throws {
         subscribe()
         let registrar = try registrar(state: onDevice())
-        client.reply = { _ in .notFound }
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
         fcm.failTopics = [firebaseTopic(baseUrl: Config.appBaseUrl, topic: "alerts")]
 
         registrar.fidReceived("fid1")
@@ -747,7 +786,7 @@ struct DeviceRegistrarFlowTests {
     @Test func topicCallThatNeverCompletesTimesOut() async throws {
         subscribe()
         let registrar = try registrar(state: onDevice())
-        client.reply = { _ in .notFound }
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
         fcm.holdCompletions = true
 
         registrar.fidReceived("fid1")
@@ -766,7 +805,7 @@ struct DeviceRegistrarFlowTests {
     @Test func subscriptionAddedDuringTheWayBackIsSubscribedToo() async throws {
         subscribe()
         let registrar = try registrar(state: onDevice())
-        client.reply = { _ in .notFound }
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
         fcm.holdCompletions = true
 
         registrar.fidReceived("fid1")
@@ -778,6 +817,39 @@ struct DeviceRegistrarFlowTests {
         await settle()
 
         #expect(fcm.subscribed.contains(firebaseTopic(baseUrl: Config.appBaseUrl, topic: "late")))
+    }
+
+    @Test func topicCallsRunOneAtATime() async throws {
+        subscribe("b")
+        subscribe("c")
+        let registrar = try registrar()
+        fcm.holdCompletions = true
+
+        registrar.fidReceived("fid1")
+        for _ in 0..<5 {
+            await settle()
+            #expect(fcm.held.count <= 1, "More than one Firebase call in flight")
+            fcm.releaseHeld()
+        }
+        #expect(fcm.subscribed.count == 3, "Two topics and the poll topic")
+    }
+
+    @Test func subscriptionsThatKeepChangingEndThePassAfterTenRounds() async throws {
+        subscribe()
+        let registrar = try registrar(state: onDevice())
+        client.reply = { _ in .registered(DeviceRegistrationResponse(success: true, id: "d_x", requestedDelivery: .topic, rejected: [])) }
+        var added = 0
+        fcm.onCall = { [store] _ in
+            added += 1
+            _ = store.saveSubscription(baseUrl: Config.appBaseUrl, topic: "x\(added)")
+        }
+
+        registrar.fidReceived("fid1")
+        await waitUntil { fcm.subscribed.count >= 2 }
+        await settle()
+
+        #expect(fcm.subscribed.count <= 2 * DeviceRegistrar.maxTopicRounds + 2)
+        #expect(!registrar.usesFcmTopics, "A pass that gave up leaves the app on device delivery")
     }
 
     @Test func infoShowsDeliveryIdAndFid() async throws {
@@ -834,9 +906,11 @@ private final class FakeTopicClient: FcmTopicClient {
     /// Like Firebase on a URL error: the completion doesn't come until released
     var holdCompletions = false
     var held: [() -> Void] = []
+    var onCall: ((String) -> Void)?
 
     func subscribe(toTopic topic: String, completion: @escaping (Error?) -> Void) {
         subscribed.append(topic)
+        onCall?(topic)
         finish(topic, completion)
     }
 
@@ -880,8 +954,4 @@ private final class FakeScheduler: RegistrarScheduler {
     func fire(after delay: TimeInterval) {
         pending(after: delay).forEach { $0.perform() }
     }
-}
-
-private final class FakeAppState {
-    var isActive = true
 }
