@@ -258,11 +258,13 @@ struct DeviceRegistrarTests {
         #expect(actions == SwitchActions(retry: retries))
     }
 
-    /// A bare 404 may come from a proxy, so it isn't taken as "the server forgot us"
-    @Test func notFoundOnDeviceRetriesWithoutSwitching() {
+    /// An error never switches the delivery: a 404 on device stays there and asks again later, as Android does
+    @Test func notFoundOnDeviceStaysAndWaits() {
         let (state, actions) = decide(.notFound, state: onDevice())
         #expect(state.delivery == .device)
-        #expect(actions == SwitchActions(retry: true))
+        #expect(state.lastRegisteredAt == now)
+        #expect(state.fingerprint == "fp")
+        #expect(actions == SwitchActions())
     }
 
     @Test func notFoundOnTopicStaysAndWaits() {
@@ -671,8 +673,8 @@ struct DeviceRegistrarFlowTests {
         #expect(registrar.usesFcmTopics)
     }
 
-    /// An error never switches: a bare 404 (a proxy, a rolled-back server) is retried while the app stays on device
-    @Test func notFoundOnDeviceRetriesAndStaysOnDevice() async throws {
+    /// A 404 on device delivery doesn't switch to topics and isn't retried until the next open, change or refresh
+    @Test func notFoundOnDeviceStaysOnDeviceWithoutRetrying() async throws {
         subscribe()
         let registrar = try registrar(state: onDevice())
         client.reply = { _ in .notFound }
@@ -681,9 +683,9 @@ struct DeviceRegistrarFlowTests {
         await waitUntil { client.registered.count == 1 }
         await settle()
 
+        #expect(client.registered.count == 1)
         #expect(fcm.subscribed.isEmpty)
         #expect(!registrar.usesFcmTopics)
-        #expect(scheduler.pending.contains { $0.delay >= 15 && $0.delay <= 45 })
     }
 
     @Test func notFoundOnTopicDoesNotRetry() async throws {

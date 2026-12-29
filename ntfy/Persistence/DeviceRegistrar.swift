@@ -668,14 +668,10 @@ extension DeviceRegistrar {
                 break
             }
         case .notFound:
-            if state.delivery == .device {
-                // Could be a proxy's bare 404: an error never switches the delivery, so keep trying
-                actions.retry = true
-            } else {
-                // Old server: stay on FCM topics, ask again after refreshInterval or when the state changes
-                next.lastRegisteredAt = now
-                next.fingerprint = fingerprint
-            }
+            // No device registry (an old server, or one without device delivery): an error never switches the
+            // delivery, so stay and ask again after refreshInterval or when the state changes
+            next.lastRegisteredAt = now
+            next.fingerprint = fingerprint
         case .failed(let error):
             // An error never switches the delivery, in either direction: only a valid answer does
             if !isPermanent(error) {
