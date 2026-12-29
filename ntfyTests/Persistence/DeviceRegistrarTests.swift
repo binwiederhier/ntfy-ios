@@ -352,21 +352,6 @@ struct DeviceRegistrarTests {
         #expect(registrar.deliverySetting == expected)
     }
 
-    @Test(arguments: [(true, nil, "device"), (false, nil, nil), (true, "topic", "topic"), (false, "device", "device")] as [(Bool, String?, String?)])
-    func legacyToggleMigratesOnceAndIsDropped(legacy: Bool, stored: String?, expected: String?) throws {
-        let (defaults, suite) = try freshDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(legacy, forKey: "alwaysDeviceDelivery")
-        if let stored {
-            defaults.set(stored, forKey: DeviceRegistrar.prefKeyFirebaseDelivery)
-        }
-
-        DeviceRegistrar.migrateLegacySetting(defaults)
-
-        #expect(defaults.string(forKey: DeviceRegistrar.prefKeyFirebaseDelivery) == expected)
-        #expect(defaults.object(forKey: "alwaysDeviceDelivery") == nil)
-    }
-
     // MARK: Delete
 
     @Test func deleteSuccessForgetsDevice() {

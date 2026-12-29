@@ -242,7 +242,6 @@ final class DeviceRegistrar {
 
     static let pollTopic = "~poll" // See ntfy server if ever changed
     static let prefKeyFirebaseDelivery = "firebaseDelivery"
-    private static let legacyPrefKeyAlwaysDeviceDelivery = "alwaysDeviceDelivery" // The 1.10.0 (12) TestFlight toggle
     static let refreshInterval: TimeInterval = 3 * 3600
     static let retryBaseDelay: TimeInterval = 30
     static let retryMaxDelay: TimeInterval = 3600
@@ -296,7 +295,6 @@ final class DeviceRegistrar {
         self.client = client
         self.fcm = fcm
         self.scheduler = scheduler
-        DeviceRegistrar.migrateLegacySetting(defaults)
     }
 
     // MARK: Triggers
@@ -316,17 +314,6 @@ final class DeviceRegistrar {
     /// Settings > Firebase delivery. An unknown value reads as automatic.
     var deliverySetting: FirebaseDeliverySetting {
         defaults.string(forKey: DeviceRegistrar.prefKeyFirebaseDelivery).flatMap(FirebaseDeliverySetting.init(rawValue:)) ?? .auto
-    }
-
-    /// The 1.10.0 (12) toggle becomes `device`; the old key is dropped either way.
-    static func migrateLegacySetting(_ defaults: UserDefaults) {
-        guard defaults.object(forKey: legacyPrefKeyAlwaysDeviceDelivery) != nil else {
-            return
-        }
-        if defaults.bool(forKey: legacyPrefKeyAlwaysDeviceDelivery) && defaults.object(forKey: prefKeyFirebaseDelivery) == nil {
-            defaults.set(FirebaseDeliverySetting.device.rawValue, forKey: prefKeyFirebaseDelivery)
-        }
-        defaults.removeObject(forKey: legacyPrefKeyAlwaysDeviceDelivery)
     }
 
     /// Called from didReceiveRegistration, which Firebase calls on every launch and when the FID changes. FCM
