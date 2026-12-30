@@ -32,8 +32,8 @@ extension UNMutableNotificationContent {
         // actionIdentifier in the application(didReceive) callback. This logic is handled in the AppDelegate. This approach
         // is described in a comment in https://stackoverflow.com/questions/30103867/changing-action-titles-in-interactive-notifications-at-run-time#comment122812568_30107065
         //
-        // We also must set the .foreground flag, which brings the notification to the foreground and avoids an error about
-        // permissions. This is described in https://stackoverflow.com/a/44580916/1440785
+        // Actions that open a URL must set the .foreground flag, which brings the app to the foreground and avoids an error
+        // about permissions. This is described in https://stackoverflow.com/a/44580916/1440785
         configureNotificationActions(message: message)
         
         // Group by topic, and only elevate priority 5 alerts to critical when the user opted in
@@ -162,9 +162,7 @@ extension UNMutableNotificationContent {
 
     private func configureNotificationActions(message: Message) {
         let userActions = message.actions ?? []
-        let actions = userActions.prefix(4).map {
-            UNNotificationAction(identifier: $0.id, title: $0.label, options: [.foreground])
-        }
+        let actions = userActions.prefix(4).map(\.notificationAction)
 
         guard !actions.isEmpty else {
             categoryIdentifier = ""
@@ -207,6 +205,13 @@ extension UNMutableNotificationContent {
         } else {
             body = body + "\n\n" + summary
         }
+    }
+}
+
+extension Action {
+    /// An HTTP request is sent in the background. Like opening the app, it asks to unlock the phone first.
+    var notificationAction: UNNotificationAction {
+        UNNotificationAction(identifier: id, title: label, options: action == "http" ? [.authenticationRequired] : [.foreground])
     }
 }
 

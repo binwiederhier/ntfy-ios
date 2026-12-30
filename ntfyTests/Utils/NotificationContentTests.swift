@@ -92,6 +92,13 @@ struct NotificationContentTests {
         #expect(content.categoryIdentifier == category)
     }
 
+    /// iOS opens a URL only from the foreground. A request needs no app on screen, but still an unlocked phone.
+    @Test(arguments: [("view", UNNotificationActionOptions.foreground), ("http", .authenticationRequired)])
+    func onlyHttpActionsRunInTheBackground(type: String, options: UNNotificationActionOptions) {
+        let action = Action(id: "a1", action: type, label: "Turn off", url: "https://example.com")
+        #expect(action.notificationAction.options == options)
+    }
+
     private func attachmentBody(_ attachment: MessageAttachment?, body: String = "Body") async -> String {
         let content = UNMutableNotificationContent()
         content.modify(message: Message(id: "id1", time: 1, event: "message", topic: "alerts", message: body, attachment: attachment), baseUrl: "https://ntfy.sh")
