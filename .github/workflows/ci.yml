@@ -20,7 +20,7 @@ env:
   # Pinned so a new SwiftLint or Xcode release can't break CI without a code change.
   SWIFTLINT_VERSION: 0.65.1
   ACTIONLINT_VERSION: 1.7.12
-  XCODE_VERSION: "26.6"
+  XCODE_VERSION: "27.3"
 
 jobs:
   lint:
@@ -48,7 +48,7 @@ jobs:
 
   test:
     needs: lint
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     env:
       # Ad-hoc signing keeps entitlements (the app group the Store needs) on the
