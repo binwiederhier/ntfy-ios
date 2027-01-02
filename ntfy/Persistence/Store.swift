@@ -520,7 +520,7 @@ class Store: ObservableObject {
         existingRequest.predicate = NSPredicate(format: "id IN %@", ids)
         let existingNotifications = try context.fetch(existingRequest)
         let skippedIDs = Set(existingNotifications.compactMap(\.id)).union(try deletedIds(among: ids))
-        let newMessages = messages.filter { !skippedIDs.contains($0.id) }
+        let newMessages = messages.filter { $0.event == "message" && !skippedIDs.contains($0.id) }
 
         if source == .poll {
             movePollCursor(of: subscription, to: messages)

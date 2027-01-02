@@ -81,6 +81,21 @@ struct StoreTests {
         #expect(subscription.lastNotificationId == "c")
     }
 
+    @Test(arguments: ["message_delete", "message_clear"])
+    func polledActionEventsAdvanceCursorWithoutAddingNotifications(event: String) {
+        let subscription = store.saveSubscription(baseUrl: "https://example.com", topic: "alerts")
+        let firstAction = Message(id: "b", time: 2, event: event, topic: "alerts")
+        let laterAction = Message(id: "c", time: 3, event: event, topic: "alerts")
+
+        let saved = store.save(polledMessages: [message("a"), firstAction], withSubscription: subscription)
+        #expect(saved.map(\.id) == ["a"])
+        #expect(subscription.lastNotificationId == "b")
+
+        #expect(store.save(polledMessages: [laterAction], withSubscription: subscription).isEmpty)
+        #expect(subscription.notificationCount() == 1)
+        #expect(subscription.lastNotificationId == "c")
+    }
+
     private func deleteNotification(_ id: String, in subscription: Subscription) throws {
         let notifications = subscription.notifications?.compactMap { $0 as? ntfy.Notification } ?? []
         store.delete(notification: try #require(notifications.first { $0.id == id }))
